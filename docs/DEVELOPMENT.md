@@ -69,6 +69,7 @@ Regression tests use the actual OpenAI SDK with mock HTTP/SSE responses, includi
 
 ## Study features
 
+- **MCP** exposes note-level retrieval directly to an external assistant, without a model-provider key. See [MCP setup and tool reference](MCP.md). Install `requirements-mcp.txt` separately from the desktop dependencies.
 - **Keyword search** runs the local indexed text/tag search without a model call. See the [search guide](SEARCH.md) for the user-facing comparison.
 - **AI assist** (`assisted_search`) uses a tool loop to discover tags, browse the tag tree, and probe keyword searches. It returns an AND/OR keyword-and-tag plan, which is executed locally against the selected deck. There is no per-result model screening. The UI endpoint returns matches up to its 100,000-result safety bound.
 - **Deep search** (`deep_search`) first builds a broader plan and retrieves up to `DEEP_SCREEN_HARD_MAX` (400) candidates. When no candidates match, it tries relaxed tag-only or keyword-only plans. Above `DEEP_SCREEN_THRESHOLD` (120), it asks for refinement or confirmation before screening. Screening sends short front/back summaries (280-character text budget plus topic tags), in batches of 12 with up to four concurrent calls, and keeps the cards the model selects with brief reasons. It does not read full cards or evaluate the entire collection. Failed screening batches are reported as incomplete results.

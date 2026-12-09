@@ -1,5 +1,7 @@
 .env
 .venv/
+.venv-mcp/
+mcp.local.json
 .venv-build/
 __pycache__/
 cache/

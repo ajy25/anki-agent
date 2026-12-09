@@ -14,6 +14,7 @@ display HTML with images preserved.
 from __future__ import annotations
 
 import csv
+from contextlib import closing
 import html
 import json
 import re
@@ -51,6 +52,11 @@ class Note:
     # Anki's numeric note id (notes.id) — searchable in the Anki browser as
     # `nid:<id>`. 0 for TSV exports, which carry no note id.
     nid: int = 0
+    # Original named fields retain cloze numbers for note-level inspection.
+    fields_html: dict[str, str] = field(default_factory=dict)
+    # Individual cards from the same collection snapshot, in the indexed scope.
+    # None means this source (e.g. TSV) cannot supply scheduling state.
+    cards: list[dict] | None = None
 
     def to_row(self) -> tuple:
         return (
@@ -200,6 +206,7 @@ def iter_notes(path: str | Path) -> Iterator[Note]:
                 extras_html=[render_html(x) for x in extras_raw if x.strip()],
                 tags_raw=tags_raw,
                 tags=split_tags(tags_raw),
+                fields_html={f"Field {i + 1}": value for i, value in enumerate(row[:17])},
             )
 
 
@@ -239,19 +246,22 @@ def looks_like_anki_collection(path: str | Path) -> bool:
 def _open_anki_collection(path: str | Path) -> tuple[sqlite3.Connection, Path]:
     """Snapshot the live collection to a temp dir and open it read-only.
 
-    Anki may hold a write lock or have an un-checkpointed WAL while running, so
-    we copy `collection.anki2` (+ its -wal/-shm sidecars) before touching it —
-    we never read or mutate the live file directly. Caller must close the
-    connection and remove the returned temp directory.
+    Use a read-only source connection and SQLite backup so the snapshot includes
+    uncheckpointed WAL changes consistently. No source data is modified. Caller
+    must close the connection and remove the returned temp directory.
     """
     src = Path(path)
     tmpdir = Path(tempfile.mkdtemp(prefix="ankiagent_deck_"))
     tmp = tmpdir / "collection.anki2"
-    shutil.copy2(src, tmp)
-    for suffix in ("-wal", "-shm"):
-        side = Path(str(src) + suffix)
-        if side.exists():
-            shutil.copy2(side, Path(str(tmp) + suffix))
+    # SQLite's backup API captures a coherent view including the WAL. Copying
+    # the database and WAL separately races Anki's writes/checkpoints.
+    try:
+        with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(tmp)) as target:
+            source.backup(target)
+    except Exception:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
     con = sqlite3.connect(str(tmp))
     # Anki indexes use a custom "unicase" collation that bare sqlite3 lacks;
     # register a stand-in so queries against notetypes/fields don't error.
@@ -330,6 +340,15 @@ def iter_notes_anki2(
             r["id"]: r["name"].replace(_ANKI_FIELD_SEP, "::")
             for r in con.execute("SELECT id, name FROM decks")
         }
+        state_names = ("id", "ord", "queue", "type", "reps", "lapses")
+        card_columns = {r["name"] for r in con.execute("PRAGMA table_info(cards)")}
+        states_available = set(state_names) <= card_columns
+        card_select = "SELECT n.guid AS guid, c.did AS did"
+        if states_available:
+            card_select += ", " + ", ".join(f"c.{name} AS {name}" for name in state_names)
+            if "ivl" in card_columns:
+                card_select += ", c.ivl AS ivl"
+        card_select += " FROM notes n JOIN cards c ON c.nid = n.id"
 
         if deck_name:
             needle = deck_name.strip().replace("::", _ANKI_FIELD_SEP)
@@ -358,27 +377,30 @@ def iter_notes_anki2(
             )
             rows = con.execute(query, deck_ids).fetchall()
             card_rows = con.execute(
-                "SELECT n.guid AS guid, c.did AS did "
-                "FROM notes n JOIN cards c ON c.nid = n.id "
-                f"WHERE c.did IN ({ph})",
+                card_select + f" WHERE c.did IN ({ph})",
                 deck_ids,
             )
         else:
             rows = con.execute(
                 "SELECT id AS nid, guid, flds, tags, mid FROM notes"
             ).fetchall()
-            card_rows = con.execute(
-                "SELECT n.guid AS guid, c.did AS did "
-                "FROM notes n JOIN cards c ON c.nid = n.id"
-            )
+            card_rows = con.execute(card_select)
 
         # Map each note guid -> the set of deck paths its cards live in (scoped
         # to the selected deck subtree when deck_name is given).
         decks_by_guid: dict[str, set[str]] = {}
+        cards_by_guid: dict[str, list[dict]] = {}
         for cr in card_rows:
             nm = deck_name_by_id.get(cr["did"])
             if nm:
                 decks_by_guid.setdefault(cr["guid"], set()).add(nm)
+            if states_available:
+                cards_by_guid.setdefault(cr["guid"], []).append({
+                    "card_id": cr["id"], "ordinal": cr["ord"], "deck": nm or "",
+                    "queue": cr["queue"], "type": cr["type"],
+                    "reviews": cr["reps"], "lapses": cr["lapses"],
+                    "interval_days": cr["ivl"] if "ivl" in card_columns else None,
+                })
 
         for r in rows:
             names = fields.get(r["mid"], {})
@@ -399,6 +421,9 @@ def iter_notes_anki2(
                 tags=split_tags(tags_raw),
                 decks=sorted(decks_by_guid.get(guid, ())),
                 nid=int(r["nid"] or 0),
+                fields_html={names.get(i, str(i)): value for i, value in enumerate(parts)
+                             if names.get(i, str(i)) not in _SKIP_FIELD_NAMES},
+                cards=cards_by_guid.get(guid, []) if states_available else None,
             )
     finally:
         con.close()

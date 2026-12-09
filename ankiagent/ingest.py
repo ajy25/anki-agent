@@ -9,15 +9,18 @@ unless --force is passed.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
 import time
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .parse import iter_deck_notes
+from .parse import html_to_text, iter_deck_notes
 
 
 load_dotenv()
@@ -51,7 +54,7 @@ CACHE_DIR = Path(os.environ.get("ANKIAGENT_CACHE_DIR") or ROOT / "cache").expand
 DB_PATH = CACHE_DIR / "anki.db"
 
 # Bump when the schema or stored HTML changes so existing caches rebuild.
-SCHEMA_VERSION = "4"  # Preserve image tags previously stripped during import.
+SCHEMA_VERSION = "7"  # Include review intervals for snapshot maturity statistics.
 
 
 SCHEMA = """
@@ -72,7 +75,8 @@ CREATE TABLE IF NOT EXISTS notes (
     extras     TEXT NOT NULL,   -- JSON array of sanitized extra-field HTML
     tags_raw   TEXT NOT NULL,
     deck       TEXT NOT NULL DEFAULT '',  -- primary (first) deck path, for display
-    nid        INTEGER NOT NULL DEFAULT 0 -- Anki note id (notes.id), searchable as nid:
+    nid        INTEGER NOT NULL DEFAULT 0, -- Anki note id (notes.id), searchable as nid:
+    fields_html TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -80,6 +84,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     front,
     back,
     tags,
+    extras,
     tokenize = "porter unicode61 remove_diacritics 2"
 );
 
@@ -105,12 +110,40 @@ CREATE TABLE IF NOT EXISTS note_decks (
 
 CREATE INDEX IF NOT EXISTS idx_note_decks_deck ON note_decks(deck);
 
+CREATE TABLE IF NOT EXISTS card_states (
+    card_id INTEGER PRIMARY KEY,
+    guid TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    deck TEXT NOT NULL,
+    queue INTEGER NOT NULL,
+    type INTEGER NOT NULL,
+    reviews INTEGER NOT NULL,
+    lapses INTEGER NOT NULL,
+    interval_days INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_card_states_guid ON card_states(guid);
+
 -- Per-deck note counts (exact path) for the sidebar deck tree.
 CREATE TABLE IF NOT EXISTS decks (
     deck  TEXT PRIMARY KEY,
     count INTEGER NOT NULL
 );
 """
+
+
+def source_signature(path: Path) -> dict:
+    """Detect both checkpointed changes and writes still in Anki's WAL."""
+    signature = {}
+    for suffix in ("", "-wal"):
+        candidate = Path(str(path) + suffix)
+        try:
+            stat = candidate.stat()
+        except FileNotFoundError:
+            continue
+        if suffix and stat.st_size == 0:
+            continue
+        signature[suffix or "database"] = [stat.st_mtime_ns, stat.st_size]
+    return signature
 
 
 def needs_rebuild(
@@ -141,6 +174,8 @@ def needs_rebuild(
         return True
     if (meta.get("deck_name") or "") != (deck_name or ""):
         return True
+    if json.loads(meta.get("source_signature") or "{}") != source_signature(deck_path):
+        return True
     return False
 
 
@@ -151,12 +186,15 @@ def build(
 ) -> dict:
     if not deck_path.exists():
         raise FileNotFoundError(f"Deck file not found: {deck_path}")
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
+    signature = source_signature(deck_path)
+    snapshot_at = datetime.now(timezone.utc).isoformat()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="anki-index-", suffix=".db", dir=db_path.parent)
+    os.close(fd)
+    staging = Path(temporary)
 
     start = time.perf_counter()
-    con = sqlite3.connect(db_path)
+    con = sqlite3.connect(staging)
     try:
         con.executescript(SCHEMA)
         cur = con.cursor()
@@ -165,6 +203,8 @@ def build(
         fts_batch: list[tuple] = []
         ntag_batch: list[tuple] = []
         ndeck_batch: list[tuple] = []
+        card_batch: list[tuple] = []
+        states_available = True
         tag_counts: dict[str, int] = {}
         deck_counts: dict[str, int] = {}
 
@@ -172,16 +212,16 @@ def build(
         n_notes = 0
 
         def flush():
-            nonlocal notes_batch, fts_batch, ntag_batch, ndeck_batch
+            nonlocal notes_batch, fts_batch, ntag_batch, ndeck_batch, card_batch
             if notes_batch:
                 cur.executemany(
                     "INSERT OR REPLACE INTO notes "
-                    "(guid, front, back, front_html, back_html, extras, tags_raw, deck, nid) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "(guid, front, back, front_html, back_html, extras, tags_raw, deck, nid, fields_html) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     notes_batch,
                 )
                 cur.executemany(
-                    "INSERT INTO notes_fts (guid, front, back, tags) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO notes_fts (guid, front, back, tags, extras) VALUES (?, ?, ?, ?, ?)",
                     fts_batch,
                 )
                 if ntag_batch:
@@ -194,15 +234,27 @@ def build(
                         "INSERT OR IGNORE INTO note_decks (guid, deck) VALUES (?, ?)",
                         ndeck_batch,
                     )
+                if card_batch:
+                    cur.executemany("INSERT INTO card_states "
+                                    "(card_id,guid,ordinal,deck,queue,type,reviews,lapses,interval_days) "
+                                    "VALUES (?,?,?,?,?,?,?,?,?)", card_batch)
                 notes_batch = []
                 fts_batch = []
                 ntag_batch = []
                 ndeck_batch = []
+                card_batch = []
 
         for note in iter_deck_notes(deck_path, deck_name=deck_name):
+            states_available = states_available and note.cards is not None
+            for card in note.cards or []:
+                card_batch.append((card["card_id"], note.guid, card["ordinal"], card["deck"],
+                                   card["queue"], card["type"], card["reviews"], card["lapses"],
+                                   card.get("interval_days")))
             primary_deck = note.decks[0] if note.decks else ""
-            notes_batch.append((*note.to_row(), primary_deck, note.nid))
-            fts_batch.append((note.guid, note.front, note.back, " ".join(note.tags)))
+            notes_batch.append((*note.to_row(), primary_deck, note.nid,
+                                json.dumps(note.fields_html, ensure_ascii=False)))
+            fts_batch.append((note.guid, note.front, note.back, " ".join(note.tags),
+                              " ".join(html_to_text(x) for x in note.extras_html)))
             for t in note.tags:
                 ntag_batch.append((note.guid, t))
                 tag_counts[t] = tag_counts.get(t, 0) + 1
@@ -239,6 +291,12 @@ def build(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
             ("deck_mtime", str(deck_path.stat().st_mtime)),
         )
+        cur.execute("INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)",
+                    ("source_signature", json.dumps(signature)))
+        cur.executemany("INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)", [
+            ("snapshot_at", snapshot_at),
+            ("card_states_available", "1" if states_available and n_notes else "0"),
+        ])
         cur.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
             ("note_count", str(n_notes)),
@@ -249,8 +307,18 @@ def build(
         )
 
         con.commit()
+        # Publish one complete file; a failed rebuild leaves the previous index.
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("PRAGMA journal_mode=DELETE")
+    except Exception:
+        con.close()
+        staging.unlink(missing_ok=True)
+        raise
     finally:
         con.close()
+        for suffix in ("-wal", "-shm"):
+            Path(str(staging) + suffix).unlink(missing_ok=True)
+    os.replace(staging, db_path)
 
     elapsed = time.perf_counter() - start
     return {

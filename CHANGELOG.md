@@ -2,6 +2,18 @@
 
 User-visible changes are recorded here, newest version first.
 
+## Unreleased
+
+- Optional MCP server for note-level search, exact UWorld ID lookup, tag discovery,
+  full-note and image inspection, and snapshot card state. Works without
+  AnkiConnect or a running Anki instance; all MCP tools are read-only.
+- Snapshot card statistics include mature/young/new/learning counts, optional
+  deck/tag filters, suspended/buried controls, and explicit maturity definitions.
+- Supplementary fields are now searchable; original named fields and cloze numbers
+  are preserved for inspection.
+- Index builds use coherent SQLite snapshots and preserve the previous cache if
+  rebuilding fails. MCP maintains a separate cache and reports source freshness.
+
 ## [1.4.0 (preview)](https://github.com/ajy25/anki-agent/releases/tag/v1.4.0) — 2026-11-13
 
 Changes since 1.3.1:

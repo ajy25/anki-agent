@@ -4,7 +4,7 @@
 
 Find relevant cards, ask questions about what you are studying, and follow the tutor's citations back to your Anki deck.
 
-**[Watch the demo and download the app](https://ajy25.github.io/anki-agent/)** · **[Mac setup guide](docs/MAC_SETUP.md)**
+**[Watch the demo and download the app](https://ajy25.github.io/anki-agent/)** · **[Mac setup guide](docs/MAC_SETUP.md)** · **[Install the MCP server](docs/MCP.md)**
 
 ## Get started
 
@@ -19,6 +19,35 @@ You need **Anki on your Mac**, a synced deck, an internet connection, and an API
 **Download:** [Anki Agent 1.4.0 for Mac](https://github.com/ajy25/anki-agent/releases/download/v1.4.0/Anki-Agent-1.4.0-macOS-arm64-preview.dmg). This preview includes Groq and OpenRouter, the two-key setup, and the features described below.
 
 If macOS blocks the app or your deck is missing, follow the [Mac setup guide](docs/MAC_SETUP.md).
+
+## Install the MCP server
+
+Connect your collection to an MCP-compatible assistant for note search, UWorld
+question-ID lookup, image inspection, and maturity statistics. The MCP server
+reads local snapshots and works with Anki closed. No AnkiConnect add-on or
+model-provider API key is required.
+
+Install from source with Git and **Python 3.12 or newer**:
+
+```sh
+git clone https://github.com/ajy25/anki-agent.git
+cd anki-agent
+python3.12 -m venv .venv-mcp
+.venv-mcp/bin/python -m pip install -r requirements-mcp.txt
+```
+
+Verify your collection path and build the index. On macOS, replace `User 1` with
+your Anki profile name:
+
+```sh
+.venv-mcp/bin/python run_mcp.py --status \
+  --collection "$HOME/Library/Application Support/Anki2/User 1/collection.anki2"
+```
+
+Then register the server in your assistant's local MCP configuration using the
+absolute Python and script paths. See the **[full installation guide](docs/MCP.md)**
+for the configuration JSON, deck selection, refreshing snapshots, and troubleshooting.
+This source install provides the MCP server separately from the desktop download.
 
 ## Study with your deck
 
@@ -71,6 +100,7 @@ Developed with assistance from **Codex** and **Claude Code**. See [Contributors]
 
 ## Project information
 
+- [MCP: search your collection from an AI assistant](docs/MCP.md)
 - [Contributors](CONTRIBUTORS.md)
 - [Mac setup and troubleshooting](docs/MAC_SETUP.md)
 - [Search options and examples](docs/SEARCH.md)

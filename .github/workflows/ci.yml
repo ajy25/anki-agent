@@ -15,6 +15,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  mcp:
+    name: MCP protocol and retrieval
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DECK_PATH: /unused/collection.anki2
+      DECK_NAME: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-mcp.txt
+      - run: python -m pip install -r requirements-mcp.txt
+      - run: python -m unittest discover -s tests -p test_mcp.py -v
+
   website:
     name: Website checks
     runs-on: ubuntu-latest

@@ -50,7 +50,7 @@ def _like_escape(s: str) -> str:
 # We translate these into FTS5 syntax. Unrecognized prefixes are treated as
 # plain tokens.
 
-_FIELD_PREFIXES = {"front", "back", "tags"}
+_FIELD_PREFIXES = {"front", "back", "tags", "extras"}
 _TAG_SAFE_RE = re.compile(r"[^A-Za-z0-9_:/#\-]")
 
 # Drop common English function words so a conversational query like
@@ -258,7 +258,7 @@ def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
         return {}
     placeholders = ",".join("?" * len(guids))
     rows = con.execute(
-        f"""SELECT guid, front, back, front_html, back_html, extras, tags_raw, deck, nid
+        f"""SELECT guid, front, back, front_html, back_html, extras, tags_raw, deck, nid, fields_html
             FROM notes WHERE guid IN ({placeholders})""",
         guids,
     ).fetchall()
@@ -277,6 +277,7 @@ def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
             "tags_raw": r["tags_raw"],
             "tags": tag_list,
             "deck": r["deck"] if "deck" in keys else "",
+            "fields_html": json.loads(r["fields_html"]),
         }
     return out
 

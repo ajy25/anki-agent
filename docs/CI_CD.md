@@ -4,6 +4,10 @@
 
 Every pull request and push to `main` runs **CI**:
 
+An independent **MCP protocol and retrieval** job installs `requirements-mcp.txt`
+on Linux and runs the retrieval, STDIO, HTTP, and image-access checks. The Mac
+desktop tests do not require the optional MCP dependency.
+
 The independent **Website checks** job also tests public download selection, builds the static site, and checks internal links and demo media files. The separate **Website** workflow deploys the site to GitHub Pages; see [website maintenance](WEBSITE.md).
 
 1. **Tests (macOS):** installs the pinned Mac environment, checks dependencies and the version file, runs the Python suite, checks JavaScript syntax, and runs the browser tests.

@@ -1,0 +1,4 @@
+# Optional MCP runtime; separate from the desktop app's GUI/model dependencies.
+# Keep the supported 1.x SDK API used by this adapter stable.
+mcp==1.29.1
+python-dotenv>=1.0
