@@ -77,6 +77,11 @@ jobs:
           fi
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
           if grep -Fxq "$RELEASE_TAG" "$RUNNER_TEMP/releases"; then
+            # Publishing a draft can itself push the version tag.
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              echo "::notice::A release or draft already exists for $RELEASE_TAG. Leaving it unchanged."
+              exit 0
+            fi
             echo "::error::A release or draft already exists for $RELEASE_TAG."
             exit 1
           fi
