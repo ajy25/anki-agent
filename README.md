@@ -7,9 +7,30 @@ Search your Anki notes, ask a tutor that cites your cards, or connect your colle
 | How you want to study | Start here |
 | --- | --- |
 | Find cards and ask follow-up questions in a Mac window | [Get the Apple silicon preview](https://ajy25.github.io/anki-agent/#download) · [Mac setup](docs/MAC_SETUP.md) |
-| Search by tag, check maturity or review a block of IDs in your own chat | [Install the local MCP server](docs/MCP.md). It runs independently of the Mac app. |
+| Search by tag, check maturity or review a block of IDs in your own chat | [Ask your assistant to install it](#install-with-an-assistant) · [Manual setup](#install-the-mcp-server) |
 
 [Watch the demo](https://ajy25.github.io/anki-agent/#demo) · [Search guide](docs/SEARCH.md) · [Changelog](CHANGELOG.md)
+
+## Install with an assistant
+
+Sync Anki on this computer, then give [this repository](https://github.com/ajy25/anki-agent) to **ChatGPT Work, Claude Code, or another assistant with local terminal access**. Copy this whole message into your chat.
+
+```text
+Install Anki Agent from https://github.com/ajy25/anki-agent
+Follow docs/MCP.md to connect this assistant to my local Anki collection.
+Use read-only mode. Ask which profile or deck to use if unclear.
+Verify the connection and report the note count without showing card text.
+```
+
+The assistant needs a client that supports local MCP servers. If it cannot run commands or change settings, ask it for the exact steps for your computer. You can leave Anki closed. This option needs no Mac app, AnkiConnect, or separate API key.
+
+**After setup**, reconnect or open a new chat and ask “How many mature cards do I have, excluding suspended cards?” Your assistant can see any notes or images it requests, even in read-only mode.
+
+### Setup instructions for the assistant
+
+1. Read the [MCP guide](docs/MCP.md). Reuse an existing checkout or clone the repo into a folder the user will keep. Check for an existing connection before registering another one.
+2. Use `python3 install_mcp.py --codex` for a Codex CLI client. For Claude Code, run `python3 install_mcp.py` and pass only the generated `mcpServers.ankiagent` object as JSON to `claude mcp add-json ankiagent` in the intended workspace. For other clients, use the generated command and arguments in their local STDIO settings. Preserve other servers and keep local paths private.
+3. Check the installer’s verified tool count, deck scope and note count. After reconnecting, call `collection_status` from the client. If a restart or manual setup is still needed, tell the user what remains.
 
 ## Get started with the Mac app
 
