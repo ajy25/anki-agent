@@ -15,7 +15,7 @@
     <p class="intro">Find cards and ask study questions with answers that cite your deck.</p>
     <nav aria-label="Get started">
       <a class="download-link" href="__DOWNLOAD_URL__">__DOWNLOAD_LABEL__</a>
-      <a href="#mcp">Connect an assistant</a>
+      <a href="#mcp">Install with an assistant</a>
       <a href="#updates">What’s new</a>
     </nav>
     <p class="download-status">__DOWNLOAD_STATUS__</p>
@@ -33,6 +33,39 @@
     <section id="setup" aria-label="Installation">
       <h2>Set up the Mac app</h2>
       <p>Open the downloaded disk image and drag Anki Agent into Applications. __SETUP_SUMMARY__ <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md">Setup and troubleshooting</a>.</p>
+    </section>
+    <section id="mcp" aria-labelledby="mcp-title">
+      <h2 id="mcp-title">Install with an assistant</h2>
+      <p>Sync Anki on this computer, then give <a href="https://github.com/ajy25/anki-agent">this GitHub link</a> to <strong>ChatGPT Work, Claude Code, or another assistant with local terminal access</strong>. Paste the message below to get started.</p>
+      <blockquote id="install-prompt" style="white-space: pre-line; overflow-wrap: anywhere">Install Anki Agent from https://github.com/ajy25/anki-agent
+Follow docs/MCP.md to connect this assistant to my local Anki collection.
+Use read-only mode. Ask which profile or deck to use if unclear.
+Verify the connection and report the note count without showing card text.</blockquote>
+      <div id="copy-tools" hidden>
+        <button type="button" class="download-link" style="font: inherit; color: #205cc5; cursor: pointer">Copy setup prompt</button>
+        <span role="status"></span>
+      </div>
+      <script>
+        const tools = document.getElementById('copy-tools')
+        if (navigator.clipboard?.writeText) {
+          tools.hidden = false
+          tools.querySelector('button').addEventListener('click', async () => {
+            const status = tools.querySelector('[role="status"]')
+            try {
+              await navigator.clipboard.writeText(document.getElementById('install-prompt').textContent)
+              status.textContent = 'Copied. Paste it into your chat.'
+            } catch {
+              status.textContent = 'Select and copy the message above.'
+            }
+          })
+        }
+      </script>
+      <p>This option connects your assistant to Anki through a local MCP server. It needs no Mac app, AnkiConnect, or separate API key. If your assistant cannot run commands, ask it to walk you through <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md">manual setup</a>.</p>
+      <p><strong>After setup</strong>, reconnect or open a new chat and ask “How many mature cards do I have, excluding suspended cards?”</p>
+      <details>
+        <summary>What leaves my computer?</summary>
+        <p>Keyword and Question ID searches in the Mac app run locally. Tutor and AI search can send prompts and relevant card text to your selected provider. An MCP client receives the note content and images it requests. Ask for counts only when you don’t need the text.</p>
+      </details>
     </section>
     <section id="updates" aria-labelledby="updates-title">
       <h2 id="updates-title">What’s new in 1.5.0</h2>
@@ -53,17 +86,6 @@
         <p><strong>AI assist:</strong> describe a topic. AI explores deck tags and tries keywords, then returns cards matching the search it builds.</p>
         <p><strong>Deep search:</strong> AI finds possible matches, screens short card excerpts for relevance, and gives a reason for each card kept. It uses more AI calls and may take longer. You can narrow broad searches; at most 400 candidates are reviewed per search.</p>
         <p>Use <strong>Tutor</strong> for an explanation with card citations. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md">Read the search guide</a>.</p>
-      </details>
-    </section>
-    <section id="mcp" aria-labelledby="mcp-title">
-      <h2 id="mcp-title">Use Anki from your assistant</h2>
-      <p>Connect a local MCP client to your synced collection. Ask about review activity, search notes or preview a deck move by tag. The server runs independently of the Mac app and works with Anki closed.</p>
-      <blockquote>“Which topics have the lowest percentage of mature cards? Leave out suspended cards.”</blockquote>
-      <p>From the project folder, run <code>python3 install_mcp.py</code>. Add <code>--codex</code> to register with the Codex CLI. The default connection is read-only and requires no AnkiConnect.</p>
-      <p><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md">Install and verify the MCP server →</a></p>
-      <details>
-        <summary>What leaves my computer?</summary>
-        <p>Keyword and Question ID searches in the Mac app run locally. Tutor and AI search can send prompts and relevant card text to your selected provider. An MCP client receives the note content and images it requests. Ask for counts only when you don’t need the text.</p>
       </details>
     </section>
     <section id="pricing" aria-labelledby="pricing-title">
