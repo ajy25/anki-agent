@@ -4,8 +4,10 @@
 
 Every pull request and push to `main` runs **CI**:
 
-An independent **MCP protocol and retrieval** job installs `requirements-mcp.txt`
-on Linux and runs the retrieval, STDIO, HTTP, and image-access checks. The Mac
+An independent **MCP protocol and retrieval** job runs the installer on Linux
+with a synthetic export, validates the generated client JSON, and runs the
+retrieval, STDIO, HTTP and image-access checks. A separate Anki Python environment
+tests tag-based deck moves, rollback and undo on disposable collections. The Mac
 desktop tests do not require the optional MCP dependency.
 
 The independent **Website checks** job also tests public download selection, builds the static site, and checks internal links and demo media files. The separate **Website** workflow deploys the site to GitHub Pages; see [website maintenance](WEBSITE.md).
@@ -28,21 +30,14 @@ Workflow artifacts require GitHub access and expire. Share a published **Release
 
 ## Prepare a release
 
-`VERSION` in the repository root is the single source for the app's version, installer filename, and release validation. It contains a number such as `1.4.0`. The PyInstaller spec and build script both read it.
+The release workflow creates an unpublished draft with a DMG, app ZIP and verification manifest. The two ways to start it are alternatives. Use one per version.
 
-1. Finish the changes on `main`, set `VERSION` to the intended release number, add an entry at the top of `CHANGELOG.md`, and update `packaging/RELEASE_NOTES.md` with the changes and macOS version actually tested. Update download-availability wording in the README and Mac setup guide as appropriate for publication.
-2. Commit and push those changes. Confirm that **CI** is green for that commit.
-3. Create and push a matching version tag on that commit. For example, if `VERSION` is `1.4.0`:
-
-   ```sh
-   git tag -a v1.4.0 -m "Anki Agent 1.4.0"
-   git push origin v1.4.0
-   ```
-
-4. **[Mac release draft](https://github.com/ajy25/anki-agent/actions/workflows/release.yml)** checks that the tag matches `VERSION`, reruns the same tests and package build at that tag, and downloads the resulting artifacts. Before attaching them, it checks their version, architecture, source commit, smoke-test results, byte sizes, and SHA-256 checksums again.
-5. If all jobs pass, the workflow creates a **draft pre-release** with the DMG, ZIP, manifest, and release notes. Open **[Releases](https://github.com/ajy25/anki-agent/releases)**, check the notes, and test the attached installer on the intended Mac configuration. Then click **Publish release** when ready to make it downloadable. Refresh the website using **Actions → Website → Run workflow** on **main** so its download button points to the published installer.
-
-Pushing normal commits does not publish an app. No release tag is created automatically. A mismatched tag or failed check stops the release workflow. It does not overwrite an existing release; use a new version for a replacement build. A rerun that encounters an existing draft needs maintainer attention rather than silently replacing its downloads.
+1. Merge the changes into `main`. Check the root `VERSION`, `CHANGELOG.md` and `packaging/RELEASE_NOTES.md` for the intended version. Verify CI passed for the intended commit.
+2. Open [Actions → Mac release draft](https://github.com/ajy25/anki-agent/actions/workflows/release.yml). Select **Run workflow** on **main**. Enter the exact version with a leading `v`, such as `v1.5.0`. The draft targets the tested commit. It leaves tag creation for publication.
+3. As an alternative, push an annotated tag matching `VERSION` at the verified commit. This makes the tag public immediately. It triggers the same draft workflow with `--verify-tag`.
+4. The workflow validates the version, tests and builds the tagged or selected revision, and checks the downloaded files against the manifest and commit SHA. It stops on duplicate releases or drafts. A manual run also stops if the tag already exists.
+5. Open [Releases](https://github.com/ajy25/anki-agent/releases). Check the draft target, notes and three assets. Test the installer on a clean Apple silicon account before publication. A draft is visible only to people with the appropriate repository access.
+6. When ready, publish the prerelease and run **Actions → Website → Run workflow** on **main**. Verify the public download and setup guide from a signed-out browser.
 
 The current automated workflow produces an Apple silicon preview with an ad-hoc signature. Apple notarization is not configured or required to create that preview. For the separate signed/notarized build path, see the [packaging instructions](../packaging/README.md#optional-developer-id-signing-and-apple-notarization).
 

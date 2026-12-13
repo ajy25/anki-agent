@@ -1,4 +1,6 @@
 """Retrieval and real MCP protocol checks; synthetic notes, no paid API calls."""
+import argparse
+from contextlib import closing
 import base64
 import csv
 import hashlib
@@ -20,9 +22,9 @@ with patch.dict(os.environ, {"DECK_PATH": "/unused/collection.anki2"}):
     from ankiagent.mcp_server import create_server
 
 
-S1 = "#AK_Step1_v12::#UWorld::Step::123"
-S2 = "#AK_Step2_v12::#UWorld::Step::123"
-COMLEX = "#AK_Step1_v12::#UWorld::COMLEX::123"
+S1 = "#Semester1::Practice::A::123"
+S2 = "#Semester2::Practice::A::123"
+ALT = "#Semester1::Practice::B::123"
 
 
 class Fixture:
@@ -40,11 +42,11 @@ class Fixture:
                  fields_html={"Text": "{{c2::alpha}} fact", "Extra": "<b>zebrafish</b> mechanism"}),
             Note("b", "alpha fact", "second", "alpha fact", "second", tags=[S2], tags_raw=S2,
                  decks=["Other"], nid=102),
-            Note("c", "alpha fact", "third", "alpha fact", "third", tags=[COMLEX], tags_raw=COMLEX,
+            Note("c", "alpha fact", "third", "alpha fact", "third", tags=[ALT], tags_raw=ALT,
                  decks=["Study::Renal"], nid=103),
             Note("d", "alpha fact", "fourth", "alpha fact", "fourth",
-                 tags=[S1 + "4", "#AK_Step1_v12::#UWorld::#UWSA1::123"],
-                 tags_raw=S1 + "4 #AK_Step1_v12::#UWorld::#UWSA1::123",
+                 tags=[S1 + "4", "#Semester1::Practice::Mock::123"],
+                 tags_raw=S1 + "4 #Semester1::Practice::Mock::123",
                  decks=["Study_extra"], nid=104),
             Note("e", "beta", "extra", "beta", "extra", tags=[S1], tags_raw=S1,
                  decks=["Study::GI"], nid=105),
@@ -86,18 +88,38 @@ class RetrievalTests(Fixture, unittest.TestCase):
         self.assertEqual(self.service.search_notes(["alpha"], exact_tags=[S2])["groups"][0]["total"], 1)
         self.assertEqual(self.service.search_notes(["alpha"], deck="Stu%")["groups"][0]["total"], 0)
 
-    def test_qids_match_whole_segments_bank_and_exam(self):
-        result = self.service.lookup_question_ids(["123", "00123", "999"], "step1", limit=1)
+    def test_qids_match_whole_segments_and_branches(self):
+        result = self.service.lookup_question_ids(["123", "00123", "999"], "#Semester1::Practice::A", limit=1)
         self.assertEqual(len(result["groups"]), 2)
         first = result["groups"][0]
         self.assertEqual(first["total"], 2)
         self.assertEqual(first["next_offset"], 1)
         self.assertEqual(first["notes"][0]["guid"], "a")
         self.assertEqual(result["unresolved"], ["999"])
-        for exam, bank, guid in [("step2", "step", "b"), ("step1", "comlex", "c")]:
-            group = self.service.lookup_question_ids(["123"], exam, bank)["groups"][0]
+        for prefix, guid in [("#Semester2::Practice::A", "b"), ("#Semester1::Practice::B", "c")]:
+            group = self.service.lookup_question_ids(["123"], prefix)["groups"][0]
             self.assertEqual([n["guid"] for n in group["notes"]], [guid])
-        self.assertEqual(self.service.lookup_question_ids(["123"], "step1", deck="Other")["unresolved"], ["123"])
+        self.assertEqual(self.service.lookup_question_ids(["123"], "#Semester1::Practice::A", deck="Other")["unresolved"], ["123"])
+
+    def test_qid_summary_combines_all_pages_and_deduplicates_notes(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO note_tags VALUES (?,?)", ("a", S1+"4"))
+        result = self.service.lookup_question_ids(["123", "1234", "999"], "#Semester1::Practice::A", limit=1, summary_only=True)
+        self.assertEqual(result["unique_notes"], 3)
+        self.assertEqual(result["anki_query"], "nid:101,104,105")
+        self.assertEqual(result["unresolved"], ["999"])
+        self.assertEqual([g["total"] for g in result["groups"]], [2, 2, 0])
+        self.assertTrue(all("notes" not in g for g in result["groups"]))
+        filtered = self.service.lookup_question_ids(["1234"], "#Semester1::Practice::A", deck="Study", summary_only=True)
+        self.assertEqual(filtered["anki_query"], "nid:101")
+        self.assertIsNone(self.service.lookup_question_ids(["999"], "#Semester1::Practice::A", summary_only=True)["anki_query"])
+
+    def test_guid_search_preserves_anki_punctuation_and_escapes_wildcards(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE notes SET guid='a#%_!' WHERE guid='a'")
+            con.execute("UPDATE notes SET guid='a#bc!' WHERE guid='b'")
+        result = self.service.search_notes(["guid:a#%_!"])
+        self.assertEqual([n["note_id"] for n in result["groups"][0]["notes"]], [101])
 
     def test_full_notes_keep_field_names_clozes_and_missing_ids(self):
         result = self.service.get_notes(["a", "missing"], include_html=True)
@@ -110,7 +132,7 @@ class RetrievalTests(Fixture, unittest.TestCase):
     def test_tag_tree_counts_unique_notes_and_filters_deck(self):
         result = self.service.browse_tags(prefix="", deck="Study")
         root = result["tags"][0]
-        self.assertEqual(root["tag"], "#AK_Step1_v12")
+        self.assertEqual(root["tag"], "#Semester1")
         self.assertEqual(root["notes"], 3)
         self.assertEqual(self.service.browse_tags(contains="Stu%")["total"], 0)
 
@@ -149,7 +171,7 @@ class RetrievalTests(Fixture, unittest.TestCase):
         self.assertIsNone(stats["counts"])
 
     def test_stats_maturity_boundaries_filters_and_no_sibling_double_count(self):
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             con.executemany("INSERT INTO card_states VALUES (?,?,?,?,?,?,?,?,?)", [
                 (203,"a",2,"Study::GI",2,2,3,0,20),
                 (204,"a",3,"Other",-2,2,4,0,21),
@@ -171,7 +193,7 @@ class RetrievalTests(Fixture, unittest.TestCase):
         self.assertEqual(sum(v for k,v in counts.items() if k != "total"), counts["total"])
         self.assertEqual(self.service.collection_stats(deck="Study")["counts"]["total"], 5)
         self.assertEqual(self.service.collection_stats(deck="Other")["counts"]["mature"], 1)
-        tags = self.service.collection_stats(tag_prefixes=[S1, "#AK_Step1_v12::#UWorld::Step::123"])
+        tags = self.service.collection_stats(tag_prefixes=[S1, "#Semester1::Practice::A::123"])
         self.assertEqual(tags["counts"]["total"], 4)  # Excludes QID 1234 and counts each cloze once.
         filtered = self.service.collection_stats(include_suspended=False, include_buried=False)
         self.assertEqual(filtered["counts"]["total"], 5)
@@ -185,7 +207,7 @@ class RetrievalTests(Fixture, unittest.TestCase):
         self.assertIsNone(stats["mature_percent_of_total"])
 
     def test_stats_missing_review_interval_is_not_classified_as_young(self):
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE card_states SET interval_days=NULL WHERE card_id=202")
         stats = self.service.collection_stats()
         self.assertEqual(stats["counts"]["review_interval_unknown"], 1)
@@ -213,9 +235,29 @@ assert "ankiagent.anki_connect" not in sys.modules
                                    capture_output=True, text=True, timeout=10)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_tag_statistics_are_card_scoped_and_deduplicated(self):
+        from ankiagent.study import StudyTools
+        study = StudyTools(self.service)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO note_tags VALUES (?,?)", ("a", S1+"4"))
+            con.execute("UPDATE card_states SET lapses=9 WHERE card_id=202")
+        block = study.question_block_stats(["123","1234","77"], "#Semester1::Practice::A")
+        self.assertEqual(block["total"], {"notes":3,"cards":2,"suspended":1,"mature":1,"new":1})
+        self.assertEqual(block["unresolved"],["77"])
+        rows = study.study_gaps("#Semester1::Practice", min_cards=1, include_suspended=True)["groups"]
+        self.assertEqual(rows[0]["mature_percent"],50)
+        self.assertEqual(study.find_leech_cards(deck="Study")["anki_query"],"cid:202")
+        self.assertEqual(study.find_leech_cards(deck="Other")["cards"],[])
+
+    def test_tsv_scope_is_refused(self):
+        export = self.root / "study.txt"
+        export.write_text("sample")
+        with self.assertRaisesRegex(ValueError, "TSV"):
+            RetrievalService(self.db, export, deck_scope="Study").status()
+
     def test_invalid_ids_and_limits(self):
         with self.assertRaises(ValueError):
-            self.service.lookup_question_ids(["123 OR 1"], "step1")
+            self.service.lookup_question_ids(["123 OR 1"], "#Semester1::Practice::A")
         with self.assertRaises(ValueError):
             self.service.lookup_question_ids(["123"], "unknown")
         with self.assertRaises(ValueError):
@@ -239,12 +281,69 @@ assert "ankiagent.anki_connect" not in sys.modules
         self.assertEqual(self.service.search_notes(["alpha"])["groups"][0]["total"], 4)
 
 
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.source = self.root / "Study Profile" / "collection.anki2"
+        self.source.parent.mkdir()
+        self.source.touch()
+        self.args = argparse.Namespace(collection=None, profile=None, deck=None, cache_dir=None)
+
+    def test_auto_profile_and_ambiguous_selection(self):
+        from ankiagent.mcp_setup import client_config
+        profiles = [{"name": "Study Profile", "path": str(self.source)}]
+        with patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root)}, clear=True), \
+                patch("ankiagent.settings.discover_profiles", return_value=profiles), \
+                patch("dotenv.dotenv_values", return_value={}):
+            config = client_config(self.args)
+            self.assertEqual(config["command"], sys.executable)
+            self.assertTrue(Path(config["args"][0]).is_absolute())
+            self.assertIn(str(self.source), config["args"])
+            profiles.append({"name": "Other", "path": "/other/collection.anki2"})
+            with self.assertRaisesRegex(ValueError, "Study Profile.*Other.*--profile"):
+                client_config(self.args)
+            self.args.profile = "Study Profile"
+            self.assertEqual(client_config(self.args), config)
+            self.args.deck = "Study"
+            self.assertNotEqual(client_config(self.args)["args"][-1], config["args"][-1])
+
+    def test_explicit_source_does_not_inherit_another_profiles_deck(self):
+        from ankiagent.mcp_server import resolve_source
+        self.args.collection = str(self.source)
+        saved = {"deck_path": "/another/profile", "deck_name": "Other"}
+        with patch.dict(os.environ, {}, clear=True), patch("dotenv.dotenv_values", return_value={}), \
+                patch("ankiagent.settings.SettingsStore.read", return_value=saved):
+            self.assertEqual(resolve_source(self.args)[1], "")
+            saved["deck_path"] = str(self.source)
+            self.assertEqual(resolve_source(self.args)[1], "Other")
+            self.args.deck = ""
+            self.assertEqual(resolve_source(self.args)[1], "")
+
+    def test_codex_registration_preserves_existing_settings(self):
+        from ankiagent.mcp_setup import register_codex
+        config = {"command": "/path with spaces/python", "args": ["server.py", "--deck", ""]}
+        existing = {"name": "ankiagent", "enabled": True, "transport": config}
+        with patch("shutil.which", return_value="/bin/codex"), \
+                patch("subprocess.check_output", return_value=json.dumps([existing])) as listing, \
+                patch("subprocess.run") as run:
+            register_codex(config)
+            with self.assertRaisesRegex(ValueError, "unchanged"):
+                register_codex({**config, "command": "other"})
+            run.assert_not_called()
+            listing.return_value = "[]"
+            register_codex(config)
+            run.assert_called_once_with(["/bin/codex", "mcp", "add", "ankiagent", "--",
+                                         config["command"], *config["args"]], check=True)
+
+
 class SnapshotTests(unittest.TestCase):
     def test_card_states_and_notes_share_a_snapshot_and_deck_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "collection.anki2"
             index = Path(tmp) / "index.db"
-            with sqlite3.connect(source) as con:
+            with closing(sqlite3.connect(source)) as con, con:
                 con.executescript('''
                     CREATE TABLE decks (id INTEGER, name TEXT);
                     CREATE TABLE fields (ntid INTEGER, ord INTEGER, name TEXT);
@@ -263,7 +362,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(result["deck_scope"], "Study")
             self.assertEqual([c["card_id"] for c in result["notes"][0]["cards"]], [201])
             self.assertEqual(result["notes"][0]["cards"][0]["interval_days"], 0)
-            with sqlite3.connect(source) as con:
+            with closing(sqlite3.connect(source)) as con, con:
                 con.execute("UPDATE cards SET queue=2 WHERE id=201")
                 con.execute("UPDATE notes SET flds='changed' WHERE id=101")
             self.assertTrue(service.get_card_states(["a"])["notes"][0]["cards"][0]["suspended"])
@@ -280,7 +379,7 @@ class SnapshotTests(unittest.TestCase):
     def test_sqlite_backup_includes_uncheckpointed_wal_without_source_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "collection.anki2"
-            with sqlite3.connect(source) as writer:
+            with closing(sqlite3.connect(source)) as writer, writer:
                 writer.execute("PRAGMA journal_mode=WAL")
                 writer.execute("PRAGMA wal_autocheckpoint=0")
                 writer.execute("CREATE TABLE example (value TEXT)")
@@ -308,8 +407,15 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
         async with create_connected_server_and_client_session(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
             self.assertEqual(set(tools), {"collection_status", "collection_stats", "search_notes", "browse_tags",
-                "lookup_question_ids", "get_notes", "get_card_states", "get_note_image"})
+                "lookup_question_ids", "get_notes", "get_card_states", "get_note_image",
+                "browse_decks", "review_history", "preview_deck_moves", "inspect_deck_moves",
+                "study_gaps", "question_block_stats", "find_leech_cards"})
             self.assertTrue(all(t.annotations.readOnlyHint for t in tools.values()))
+            paths = await client.call_tool("browse_tags", {"id_branches": True, "deck": "Study", "limit": 1})
+            self.assertFalse(paths.isError)
+            self.assertEqual(paths.structuredContent, {
+                "tags": [{"tag_prefix": "#Semester1::Practice::A", "ids": 1}],
+                "total": 2, "next_offset": 1})
             cards = await client.call_tool("get_card_states", {"guids": ["a"]})
             self.assertFalse(cards.isError)
             self.assertEqual(cards.structuredContent["state_source"], "collection_snapshot")
@@ -322,7 +428,7 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
             result = await client.call_tool("search_notes", {"queries": ["zebrafish"]})
             self.assertFalse(result.isError)
             self.assertEqual(result.structuredContent["groups"][0]["notes"][0]["guid"], "a")
-            invalid = await client.call_tool("lookup_question_ids", {"question_ids": ["123x"], "exam": "step1"})
+            invalid = await client.call_tool("lookup_question_ids", {"question_ids": ["123x"], "tag_prefix": "#Semester1::Practice::A"})
             self.assertTrue(invalid.isError)
             unknown = await client.call_tool("deleteNotes", {"notes": [101]})
             self.assertTrue(unknown.isError)
@@ -342,6 +448,45 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
                 result = await client.call_tool("collection_status", {})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.structuredContent["notes"], 1)
+
+    async def test_setup_verifies_real_command_and_refreshes_the_same_session(self):
+        from ankiagent.mcp_setup import client_config, verify
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        source = self.root / "Study Notes.txt"
+        def save(text):
+            with source.open("w", newline="") as stream:
+                csv.writer(stream, delimiter="\t").writerow([text, "answer"] + [""] * 15 + ["a", S1])
+        save("alpha")
+        args = argparse.Namespace(collection=str(source), profile=None, deck="", cache_dir=str(self.root / "a cache"))
+        config = client_config(args)
+        db = self.root / "a cache" / "anki.db"
+        async with stdio_client(StdioServerParameters(**config, cwd=str(self.root))) as streams:
+            async with ClientSession(*streams) as client:
+                await client.initialize()
+                self.assertEqual(len((await client.list_tools()).tools), 15)
+                self.assertFalse(db.exists())  # Negotiation does not wait for indexing.
+                status = await client.call_tool("collection_status", {})
+                self.assertEqual(status.structuredContent["notes"], 1)
+                save("changed fact")
+                stale = await client.call_tool("collection_status", {})
+                self.assertTrue(stale.structuredContent["source_changed"])
+                fresh = await client.call_tool("collection_status", {"refresh": True})
+                self.assertFalse(fresh.structuredContent["source_changed"])
+                found = await client.call_tool("search_notes", {"queries": ["changed"]})
+                self.assertEqual(found.structuredContent["groups"][0]["total"], 1)
+                summary = await client.call_tool("lookup_question_ids", {
+                    "question_ids": ["123"], "tag_prefix": "#Semester1::Practice::A", "summary_only": True})
+                self.assertEqual(summary.structuredContent["unique_notes"], 1)
+                self.assertIsNone(summary.structuredContent["anki_query"])
+        tools, status = await verify(config)
+        self.assertEqual((tools, status["notes"]), (15, 1))
+        service = RetrievalService(db, source.resolve(), deck_scope="")
+        self.assertEqual(service.status()["notes"], 1)
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute("UPDATE meta SET value='wrong profile' WHERE key='deck_path'")
+        with self.assertRaisesRegex(ValueError, "another collection"):
+            service.get_notes(["a"])
 
     async def test_http_tools_and_local_origin_checks(self):
         import httpx
@@ -367,7 +512,7 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC1sAAAAASUVORK5CYII="))
         (self.root / "outside.png").write_bytes((media / "diagram.png").read_bytes())
         (media / "escape.png").symlink_to(self.root / "outside.png")
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE notes SET fields_html=? WHERE guid='a'", (json.dumps({"Text":
                 '<img src="diagram.png"><img src="escape.png"><img src="../outside.png">'}),))
         with patch.dict(os.environ, {"MEDIA_DIR": ""}):

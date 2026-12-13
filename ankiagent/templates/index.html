@@ -17,7 +17,7 @@
     </div>
     <label class="model-picker" for="model-select">
       <span>AI model</span>
-      <select id="model-select" data-provider="all" title="Model for Tutor, Organize, AI assist, and Deep search">
+      <select id="model-select" data-provider="all" title="Model for Tutor, AI assist, and Deep search">
         {% for provider_label, choices in model_groups.items() %}
         <optgroup label="{{ provider_label }}">
         {% for model_id, label in choices.items() %}
@@ -39,10 +39,6 @@
         <span class="mode-dot"></span>Tutor
         <span class="mode-sub">cited</span>
       </button>
-      <button class="mode-btn" data-mode="agent" role="tab" aria-selected="false" title="Experimental: move, suspend, or unsuspend cards. You preview every card and confirm before anything changes.">
-        <span class="mode-dot"></span>Organize
-        <span class="mode-sub">experimental</span>
-      </button>
     </div>
   </header>
 
@@ -55,6 +51,10 @@
         placeholder="Search your deck…  try: keywords  ·  tag:Topic keyword  ·  &quot;exact phrase&quot;"
         spellcheck="false"
       />
+      <label class="ai-assist-toggle" id="id-label">
+        <input type="checkbox" id="id-search" aria-describedby="search-mode-help" />
+        <span>Question IDs</span>
+      </label>
       <label class="ai-assist-toggle" id="ai-assist-label"
              title="Describe a topic. AI looks up deck tags and tries keywords, then returns cards matching the search it builds.">
         <input type="checkbox" id="ai-assist" aria-describedby="search-mode-help" />
@@ -67,10 +67,15 @@
       </label>
       <button type="submit">Search</button>
     </form>
+    <div id="branch-tools" hidden>
+      <label for="id-branch">Tag branch</label>
+      <select id="id-branch"></select>
+    </div>
     <p id="search-mode-help" class="search-mode-help" aria-live="polite">Keyword search matches words and tags in your deck. No AI call.</p>
     <details class="search-help">
       <summary>How do the search options differ?</summary>
       <p><strong>Keyword search:</strong> leave both options off when you know a term or tag, such as <code>sucralfate</code>. The app searches locally.</p>
+      <p><strong>Question IDs</strong> finds numeric tags directly beneath a branch in your collection. For <code>Practice::A::123</code>, choose <code>Practice::A</code> and enter <code>123</code>. Use IDs you have permission to use. This search runs locally.</p>
       <p><strong>AI assist:</strong> describe what you want, such as “cards about drugs that protect gastric ulcers.” AI explores your deck's tags and tries keywords, then builds a search. Results match that search; they are not individually screened for relevance.</p>
       <p><strong>Deep search:</strong> use a more specific request, such as “gastric ulcer treatments that protect the mucosa rather than suppress acid.” AI first finds possible matches, then reviews short card excerpts and keeps those it judges relevant, with a brief reason for each.</p>
       <p>Deep search can take longer and use more API credits. For more than 120 candidates, you can narrow the request or continue; at most 400 candidates are reviewed per search. It can still miss relevant cards.</p>
@@ -88,6 +93,21 @@
 
   <main>
     <aside class="sidebar" id="sidebar">
+      <div class="sidebar-section">
+        <button type="button" class="copy-all-ids" id="refresh-index">Refresh deck</button>
+        <p id="snapshot" role="status"></p>
+        <label for="card-state" id="state-label">Card state</label>
+        <select id="card-state">
+          <option value="">All cards</option>
+          <option value="new">New</option>
+          <option value="learning">Learning</option>
+          <option value="young">Young</option>
+          <option value="mature">Mature</option>
+          <option value="relearning">Relearning</option>
+          <option value="suspended">Suspended</option>
+          <option value="buried">Buried</option>
+        </select>
+      </div>
       <div class="sidebar-section" id="deck-section" hidden>
         <h3>Decks</h3>
         <p class="deck-count-label">Unique notes, including subdecks</p>
@@ -102,16 +122,22 @@
         <span id="result-count"></span>
         <span class="results-header-right">
           <button id="copy-all-ids" class="copy-all-ids" type="button" hidden
-                  title="Copy every result's note ID as an Anki search (nid:1,2,3) — paste into the Anki browser to list them all">
+                  title="Copy checked notes or the current page as an Anki browser search">
             Copy Anki search
           </button>
           <button id="move-to-deck" class="copy-all-ids" type="button" hidden
-                  title="Move every result's cards into another Anki deck (preview first; undo available)">
+                  title="Preview moving cards of checked notes or the current page within the source deck">
             Move to deck…
           </button>
           <span id="result-timing"></span>
         </span>
       </div>
+      <div id="page-tools" hidden>
+        <button type="button" class="copy-all-ids" id="previous-page">Previous</button>
+        <span id="page-label"></span>
+        <button type="button" class="copy-all-ids" id="next-page">Next</button>
+      </div>
+      <div id="block-summary" hidden></div>
       <div id="search-thinking" class="search-thinking" hidden></div>
       <div id="results" class="results"></div>
     </section>
@@ -142,7 +168,7 @@
         <input type="checkbox" id="clear-chat-on-close" checked>
         Clear chat history when closing and reopening
       </label>
-      <p class="muted">Applies immediately to Tutor and Organize. Turn off to keep chats on this Mac between launches. Clear chat always starts a fresh conversation in the current tab. Saved Organize chats do not restore action buttons.</p>
+      <p class="muted">Turn off to keep your Tutor chat on this Mac between launches. Clear chat always starts a fresh conversation.</p>
       <p id="chat-history-status" role="status" aria-live="polite"></p>
       <fieldset id="tutor-prompt-fields" disabled>
         <label for="tutor-system-prompt">System prompt</label>

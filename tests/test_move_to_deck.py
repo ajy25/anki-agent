@@ -132,6 +132,17 @@ class MoveTests(unittest.TestCase):
                          {"Study Deck::B&B": 2, "Study Deck::Pathoma": 1})
         self.assertNotIn("changeDeck", self.fake.calls)
 
+    def test_sibling_outside_source_is_excluded_even_if_note_matches(self):
+        self.fake.cards[12] = (1, "Outside")
+        self.fake.cards[13] = (1, "Study Deck::Other")
+        body = {"source": "Study Deck::B&B", "target": "Study Deck::GI", "nids": [1]}
+        preview = self.post("/api/move/preview", body).get_json()
+        self.assertEqual((preview["cards_to_move"], preview["outside_source"]), (1, 2))
+        response = self.post("/api/move", {**body, "preview_id": preview["preview_id"]})
+        self.assertEqual(response.get_json()["moved"], 1)
+        self.assertEqual(self.fake.deck_of(12), "Outside")
+        self.assertEqual(self.fake.deck_of(13), "Study Deck::Other")
+
     def test_subdeck_of_indexed_deck_is_a_valid_target_and_stays_searchable(self):
         p = self.post("/api/move/preview", {"nids": [1, 2], "target": "Study Deck :: GI"}).get_json()
         self.assertEqual(p["target"], "Study Deck::GI")
@@ -239,117 +250,10 @@ class MoveTests(unittest.TestCase):
         self.assertNotIn("changeDeck", self.fake.calls)
 
 
-class ResolveTargetTests(unittest.TestCase):
-    DECKS = ["Study Deck", "Study Deck::GI", "Study Deck::Renal",
-             "Step 2::Renal", "Default"]
-
-    def test_exact_path_case_insensitive(self):
-        r = organize.resolve_target("study deck :: gi", self.DECKS)
-        self.assertEqual((r["target"], r["exists"]), ("Study Deck::GI", True))
-
-    def test_unique_leaf_name_matches_subdeck(self):
-        r = organize.resolve_target("gi", self.DECKS)
-        self.assertEqual((r["target"], r["exists"]), ("Study Deck::GI", True))
-
-    def test_ambiguous_leaf_becomes_new_deck_with_suggestions(self):
-        r = organize.resolve_target("Renal", self.DECKS)
-        self.assertEqual((r["target"], r["exists"]), ("Renal", False))
-        self.assertIn("Study Deck::Renal", r["suggestions"])
-        self.assertIn("Step 2::Renal", r["suggestions"])
-
-    def test_new_subdeck_does_not_suggest_its_own_parent(self):
-        r = organize.resolve_target("Study Deck::Cardio", self.DECKS)
-        self.assertEqual((r["target"], r["exists"]), ("Study Deck::Cardio", False))
-        self.assertNotIn("Study Deck", r["suggestions"])
-
-    def test_deck_typed_verbatim_in_message_beats_shortened_model_name(self):
-        decks = self.DECKS + ["Study Deck::GI cards"]
-        msg = "Put all Boards and Beyond GI cards in Study Deck::GI cards"
-        r = organize.resolve_target("Study Deck::GI", decks, msg)
-        self.assertEqual((r["target"], r["exists"]), ("Study Deck::GI cards", True))
-        # Without that deck in the message, the model's name stands.
-        r = organize.resolve_target("Study Deck::GI", decks, "move B&B GI to my GI deck")
-        self.assertEqual(r["target"], "Study Deck::GI")
-
-    def test_unknown_deck_is_new(self):
-        r = organize.resolve_target("Cardio", self.DECKS)
-        self.assertEqual((r["target"], r["exists"]), ("Cardio", False))
-
-
-class AgentProposeMoveTests(unittest.TestCase):
-    """The chat agent prepares moves; it can never perform them."""
-
+class DesktopChatTests(unittest.TestCase):
     def setUp(self):
         from ankiagent import llm
         self.llm = llm
-        self.fake = FakeAnki()
-        for target, kw in ((anki_connect, {"side_effect": self.fake.invoke}),):
-            p = patch.object(target, "invoke", **kw)
-            p.start()
-            self.addCleanup(p.stop)
-        hits = [{"guid": "g1", "nid": 1, "front": "Achalasia", "back": "", "tags": ["#Study_Step1::#B&B::10_GI"]},
-                {"guid": "g2", "nid": 2, "front": "Barrett", "back": "", "tags": []}]
-        self.search = patch.object(llm, "assisted_search",
-                                   return_value=(hits, {"tag_filters": ["#B&B::10_GI"], "explanation": "B&B GI tag"}, {}))
-        self.search_mock = self.search.start()
-        self.addCleanup(self.search.stop)
-        # These tests cover the AI card finder; the tag shortcut has its own tests.
-        direct = patch.object(llm, "direct_tag_selection", return_value=None)
-        direct.start()
-        self.addCleanup(direct.stop)
-
-    def session(self, **kw):
-        return self.llm.AgentSession("move B&B GI to my GI deck", tools=self.llm.AGENT_ORGANIZER_TOOLS, **kw)
-
-    def test_only_anki_agent_gets_the_write_tools(self):
-        names = [t["function"]["name"] for t in self.llm.AGENT_ORGANIZER_TOOLS]
-        self.assertEqual(names, ["search_deck", "read_note", "propose_move", "propose_card_action",
-                                 "propose_undo"])
-        # Tutor keeps its original, read-only tools and forced first search.
-        self.assertEqual([t["function"]["name"] for t in self.llm.TUTOR_TOOLS], ["search_deck", "read_note"])
-        tutor = self.llm.AgentSession("q", tools=self.llm.TUTOR_TOOLS, require_deck_search=True)
-        self.assertEqual(tutor._tool_choice(0)["function"]["name"], "search_deck")
-        self.assertEqual(tutor._dispatch("propose_move", {"selection": "x", "target_deck": "GI"})["error"],
-                         "unknown_tool:propose_move")
-        self.assertNotIn("propose_", self.llm.TUTOR_AGENT_SYSTEM)
-
-    def test_proposal_is_recorded_but_nothing_moves(self):
-        s = self.session(deck="Study Deck")
-        out = s._dispatch("propose_move", {"selection": "Boards and Beyond GI cards", "target_deck": "gi"})
-        self.assertEqual(out["notes_matched"], 2)
-        self.assertEqual(out["target_deck"], "GI")
-        self.assertTrue(out["target_exists"])
-        self.assertNotIn("nids", out)                        # ids stay out of the prompt
-        self.assertEqual(s.proposals[0]["nids"], [1, 2])
-        self.assertEqual(self.search_mock.call_args.kwargs["deck"], "Study Deck")
-        self.assertNotIn("changeDeck", self.fake.calls)
-        self.assertNotIn("createDeck", self.fake.calls)
-
-    def test_zero_matches_makes_no_proposal(self):
-        self.search_mock.return_value = ([], {}, {})
-        s = self.session()
-        out = s._dispatch("propose_move", {"selection": "nothing", "target_deck": "GI"})
-        self.assertEqual(out["notes_matched"], 0)
-        self.assertEqual(s.proposals, [])
-
-    def test_missing_destination_and_anki_down_are_reported_to_the_model(self):
-        s = self.session()
-        self.assertEqual(s._dispatch("propose_move", {"selection": "x", "target_deck": ""})["error"],
-                         "missing_target_deck")
-        with patch.object(anki_connect, "invoke", side_effect=anki_connect.AnkiConnectError(anki_connect.NOT_RUNNING)):
-            out = s._dispatch("propose_move", {"selection": "x", "target_deck": "GI"})
-        self.assertEqual(out["error"], "anki_unavailable")
-        self.assertEqual(s.proposals, [])
-
-    def test_first_round_must_use_a_tool_and_reply_is_constrained(self):
-        s = self.session(require_deck_search=True)
-        self.assertEqual(s._tool_choice(0), "required")
-        self.assertEqual(s._tool_choice(1), "auto")
-        plain = self.llm.AgentSession("q", require_deck_search=True)   # no move tool
-        self.assertEqual(plain._tool_choice(0)["function"]["name"], "search_deck")
-        out = s._dispatch("propose_move", {"selection": "B&B GI", "target_deck": "GI"})
-        self.assertIn("Review & move", out["reply_instructions"])
-        self.assertIn("Do not call more tools", out["reply_instructions"])
 
     def test_rate_limit_waits_and_resends_the_same_request(self):
         class RateLimitError(Exception):
@@ -371,27 +275,22 @@ class AgentProposeMoveTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.llm._create(client, model="m")
 
-    def test_plain_agent_without_the_tool_cannot_propose(self):
-        s = self.llm.AgentSession("q")                       # default AGENT_TOOLS
-        self.assertEqual(s._dispatch("propose_move", {"selection": "x", "target_deck": "GI"})["error"],
-                         "unknown_tool:propose_move")
-
-    def test_chat_route_returns_proposals_outside_debug(self):
-        proposal = {"id": 1, "selection": "B&B GI", "target": "GI", "target_exists": True,
-                    "suggestions": [], "count": 2, "nids": [1, 2]}
+    def test_desktop_modes_are_search_and_tutor(self):
         client = app_module.app.test_client()
-        msg = {"messages": [{"role": "user", "content": "move B&B GI to GI"}]}
-        with patch.object(self.llm, "agent_chat",
-                          return_value=("2 notes matched.", [], {"move_proposals": [proposal]})):
-            body = client.post("/api/agent", json=msg).get_json()
-        self.assertEqual(body["proposals"], [proposal])
-        self.assertNotIn("move_proposals", body["debug"])
-        # The Tutor route never returns proposals, even if one leaked into debug.
-        with patch.object(self.llm, "tutor_chat",
-                          return_value=("Answer.", [], {"move_proposals": [proposal]})):
-            body = client.post("/api/tutor", json=msg).get_json()
-        self.assertEqual(set(body), {"answer", "sources", "debug"})
-        self.assertNotIn("move_proposals", body["debug"])
+        page = client.get("/").get_data(as_text=True)
+        self.assertIn('data-mode="fast"', page)
+        self.assertIn('data-mode="tutor"', page)
+        self.assertNotIn('data-mode="agent"', page)
+        self.assertNotIn("Organize", page)
+        self.assertIn("Move to deck", page)
+        self.assertEqual(client.post("/api/agent", json={}).status_code, 404)
+
+    def test_chat_can_only_search_and_read(self):
+        self.assertFalse(hasattr(self.llm, "agent_chat"))
+        session = self.llm.AgentSession("q", tools=self.llm.TUTOR_TOOLS)
+        self.assertEqual({t["function"]["name"] for t in session.tool_spec}, {"search_deck", "read_note"})
+        for name in ("propose_move", "propose_card_action", "propose_undo"):
+            self.assertEqual(session._dispatch(name, {}), {"error": f"unknown_tool:{name}"})
 
     def test_notes_endpoint_returns_requested_notes_and_missing_ids(self):
         notes = {7: {"guid": "g7", "nid": 7, "front": "Achalasia", "back": "", "front_html": "<img src='a.png'>",

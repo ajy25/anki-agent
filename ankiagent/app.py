@@ -12,7 +12,6 @@ GET  /api/decks         deck/subdeck hierarchy with note counts
 GET  /api/stats         index stats
 GET  /media            filename=  (images from Anki's media folder)
 POST /api/tutor         multi-turn deck-grounded tutor (agentic, cited); read-only
-POST /api/agent         "Organize": prepares moves/suspends the user confirms
 
 Moving cards (writes to Anki via AnkiConnect; see organize.py)
 GET  /api/anki/decks        live deck names for the move picker
@@ -20,8 +19,6 @@ POST /api/move/preview      nids + target -> what would move (read-only)
 POST /api/move              nids + target -> move cards (user-confirmed)
 GET  /api/moves             recent moves (undo history)
 POST /api/moves/<id>/undo   reverse a move or suspend batch
-POST /api/cards/preview     suspend/unsuspend: what would change (read-only)
-POST /api/cards/apply       suspend/unsuspend cards (user-confirmed)
 """
 
 from __future__ import annotations
@@ -39,7 +36,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 from .ingest import DECK_PATH, ensure_built
 from .media import IMAGE_TYPES, is_media_filename, resolve_media_dir, rewrite_image_sources
 from .parse import DISPLAY_ALLOWED_ATTRS, DISPLAY_ALLOWED_TAGS
-from . import ingest, search
+from . import ingest, search, study
 from .llm_client import available_models, get_model, model_groups
 
 load_dotenv()
@@ -113,7 +110,29 @@ def media_image():
 
 @app.route("/api/stats")
 def api_stats():
-    return jsonify(search.stats())
+    stats = search.stats()
+    meta = dict(search.get_conn().execute("SELECT key,value FROM meta"))
+    info = ingest.source_signature(ingest.DECK_PATH) if ingest.DECK_PATH.is_file() else None
+    return jsonify({
+        **stats, "snapshot_at": meta.get("snapshot_at"),
+        "states_available": meta.get("card_states_available") == "1",
+        "changed": info != json.loads(meta.get("source_signature", "{}")) if info else None,
+    })
+
+
+@app.post("/api/refresh")
+def api_refresh():
+    from .organize import refresh_index
+    try:
+        refresh_index()
+    except (ValueError, OSError, RuntimeError) as error:
+        return jsonify(error=str(error)), 409
+    return api_stats()
+
+
+@app.get("/api/id-branches")
+def api_id_branches():
+    return jsonify(study.branches(search.get_conn()))
 
 
 @app.route("/api/tags")
@@ -145,27 +164,35 @@ def api_note(guid: str):
     return jsonify(_present(note))
 
 
-@app.route("/api/search")
+@app.get("/api/search")
+@app.post("/api/question-ids")
 def api_search():
-    q = request.args.get("q", "").strip()
-    limit = int(request.args.get("limit", 30))
-    limit = max(1, min(limit, 100))
-    exact_tags = [t for t in request.args.get("tags", "").split(",") if t.strip()]
-    deck = request.args.get("deck", "").strip()
-
-    if not q and not exact_tags and not deck:
-        return jsonify({"mode": "fast", "query": q, "results": [], "note": "empty"})
-
-    results = search.fast_search(q, limit=limit, exact_tags=exact_tags, deck=deck)
-    presented = [_present(r) for r in results]
-    return jsonify({
-        "mode": "fast",
-        "query": q,
-        "tags": exact_tags,
-        "deck": deck,
-        "results": presented,
-        "debug": {},
-    })
+    by_id = request.method == "POST"
+    data = (request.get_json(silent=True) or {}) if by_id else request.args
+    if not hasattr(data, "get"):
+        return jsonify(error="Expected a search object."), 400
+    q = "" if by_id else str(data.get("q", "")).strip()
+    deck = str(data.get("deck", "")).strip()
+    tags = [t for t in str(data.get("tags", "")).split(",") if t.strip()]
+    state = str(data.get("state", ""))
+    block = None
+    question_tags = None
+    try:
+        limit = max(1, min(int(data.get("limit", 30)), 100))
+        offset = max(0, min(int(data.get("offset", 0)), 10**9))
+        if by_id:
+            con = search.get_conn()
+            mapping = study.id_tags(con, data.get("ids"), data.get("tag_prefix"))
+            question_tags = [t for group in mapping.values() for t in group]
+            block = study.block(con, mapping, deck, state, tags)
+        page = search.search_page(q, limit=limit, offset=offset, count=True, deck=deck,
+                                  exact_tags=tags, state=state, question_tags=question_tags)
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+    search.add_badges(page["results"], deck)
+    return jsonify({**page, "mode": "ids" if by_id else "fast", "query": q, "tags": tags,
+                    "deck": deck, "block": block, "offset": offset, "limit": limit, "debug": {},
+                    "results": [_present(r) for r in page["results"]]})
 
 
 @app.route("/api/search_assist", methods=["POST"])
@@ -195,6 +222,7 @@ def api_search_assist():
             from .llm import assisted_search
             results, plan, debug = assisted_search(q, limit=limit, deck=deck, model=model,
                 on_event=emit, cancelled=cancelled)
+            search.add_badges(results, deck)
             return {"query": q, "plan": plan, "results": [_present(r) for r in results],
                 "guids": [r.get("guid") for r in results if r.get("guid")],
                 "ids": [r.get("nid") for r in results if r.get("nid")], "debug": debug}
@@ -206,6 +234,7 @@ def api_search_assist():
         app.logger.warning("assisted_search failed: %s", e)
         return jsonify({"query": q, "plan": {}, "results": [],
                         "guids": [], "debug": {"error": str(e)}}), 500
+    search.add_badges(results, deck)
     presented = [_present(r) for r in results]
     return jsonify({
         "query": q,
@@ -250,6 +279,7 @@ def api_deep_search():
             out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, model=model,
                 on_event=emit, cancelled=cancelled)
             results = out.get("results") or []
+            search.add_badges(results, deck)
             return {**out, "query": q,
                 "results": [{**_present(r), "deep_why": r.get("deep_why", "")} for r in results],
                 "guids": [r.get("guid") for r in results if r.get("guid")],
@@ -275,6 +305,7 @@ def api_deep_search():
         })
 
     results = out.get("results") or []
+    search.add_badges(results, deck)
     presented = [{**_present(r), "deep_why": r.get("deep_why", "")} for r in results]
     return jsonify({
         "status": "results",
@@ -292,7 +323,7 @@ def api_deep_search():
 # Moving cards between decks (writes to Anki through AnkiConnect)
 # ---------------------------------------------------------------------------
 
-_WRITE_PATHS = ("/api/move", "/api/moves", "/api/cards", "/api/tutor/settings")
+_WRITE_PATHS = ("/api/move", "/api/moves", "/api/tutor/settings", "/api/refresh")
 
 
 @app.before_request
@@ -343,7 +374,7 @@ def _anki_error(e: Exception):
 
 @app.route("/api/anki/status")
 def api_anki_status():
-    """Quick, read-only connection check for Organize's setup notice."""
+    """Read-only AnkiConnect status for manual moves."""
     from . import anki_connect
     try:
         version = anki_connect.check(timeout=3.0, collection_path=ingest.DECK_PATH)
@@ -372,7 +403,7 @@ def api_move_preview():
     data = request.get_json(silent=True) or {}
     try:
         nids = organize.clean_nids(data.get("nids"))
-        return jsonify(organize.preview_move(nids, data.get("target")))
+        return jsonify(organize.preview_move(nids, data.get("target"), str(data.get("source") or "")))
     except Exception as e:
         return _anki_error(e)
 
@@ -388,7 +419,7 @@ def api_move():
     try:
         nids = organize.clean_nids(data.get("nids"))
         return jsonify(organize.move_notes(nids, data.get("target"), preview_id=data.get("preview_id"),
-                                          label=str(data.get("label") or "")))
+                                          label=str(data.get("label") or ""), source=str(data.get("source") or "")))
     except Exception as e:
         return _anki_error(e)
 
@@ -414,31 +445,6 @@ def api_notes():
         "notes": [_present(found[n]) for n in nids if n in found],
         "missing": [n for n in nids if n not in found],
     })
-
-
-@app.route("/api/cards/preview", methods=["POST"])
-def api_cards_preview():
-    """Body: {"action": "suspend"|"unsuspend", "deck", "nids"|null, "exclude_nids"}.
-    Read-only count of what would change."""
-    from . import organize
-    try:
-        spec = organize.clean_card_spec(request.get_json(silent=True) or {})
-        return jsonify(organize.preview_card_action(spec))
-    except Exception as e:
-        return _anki_error(e)
-
-
-@app.route("/api/cards/apply", methods=["POST"])
-def api_cards_apply():
-    """Suspend/unsuspend cards. Only called from the user's Confirm click."""
-    from . import organize
-    data = request.get_json(silent=True) or {}
-    try:
-        spec = organize.clean_card_spec(data)
-        return jsonify(organize.apply_card_action(spec, preview_id=data.get("preview_id"),
-                                                 label=str(data.get("label") or "")))
-    except Exception as e:
-        return _anki_error(e)
 
 
 @app.route("/api/moves")
@@ -513,30 +519,12 @@ def _stream_response(run, failure_message: str) -> Response:
     return response
 
 
-def _proposals(debug: dict) -> list[dict]:
-    """Card moves the agent prepared this turn (popped so note ids aren't
-    duplicated inside `debug`). The UI renders each as a Review & move button."""
-    keep = ("id", "action", "selection", "target", "target_exists", "suggestions", "count",
-            "nids", "deck", "except_selection", "exclude_nids", "kept", "kept_sample", "changes")
-    return [{k: p[k] for k in keep if k in p} for p in (debug.pop("move_proposals", None) or [])]
+@app.route("/api/tutor", methods=["POST"])
+def api_tutor():
+    """Answer the current user message with read-only deck search and citations."""
+    from .llm import tutor_chat
 
-
-def _chat_endpoint(chat_name: str, *, label: str, proposals: bool):
-    """Shared request handling for the Tutor and Organize chats.
-
-    Body: {"messages": [{"role": "user"|"assistant", "content": "..."}, ...]}
-    The last message must be from the user (the current turn); earlier ones
-    are prior conversation turns used for follow-up context.
-    `proposals` adds the changes Organize prepared (never set for Tutor).
-    """
-    import importlib
-
-    def chat_fn():
-        # Resolved per request through the import system (like the original
-        # `from .llm import tutor_chat`), so the module can be swapped in tests.
-        return getattr(importlib.import_module(".llm", __package__), chat_name)
-
-    failure = f"{label} couldn't produce an answer after multiple attempts. Please try again shortly."
+    failure = "The tutor couldn't produce an answer after multiple attempts. Please try again shortly."
     data = request.get_json(silent=True) or {}
     try:
         model = get_model(data.get("model"))
@@ -569,52 +557,30 @@ def _chat_endpoint(chat_name: str, *, label: str, proposals: bool):
     deck = str(data.get("deck", "")).strip()
 
     def payload(answer, sources, debug):
+        search.add_badges(sources, deck)
         out = {"answer": answer, "sources": [
             {**_present(s), "ref": s.get("ref"), "cited": s.get("cited", False)} for s in sources
         ]}
-        if proposals:
-            out["proposals"] = _proposals(debug)
-        else:
-            debug.pop("move_proposals", None)
         out["debug"] = debug
         return out
 
     if data.get("stream") is True:
         def run(emit, cancelled):
-            return payload(*chat_fn()(cleaned, deck=deck, model=model, on_event=emit, cancelled=cancelled))
+            return payload(*tutor_chat(cleaned, deck=deck, model=model, on_event=emit, cancelled=cancelled))
         return _stream_response(run, failure)
     try:
-        answer, sources, debug = chat_fn()(cleaned, deck=deck, model=model)
+        answer, sources, debug = tutor_chat(cleaned, deck=deck, model=model)
     except Exception as e:
-        app.logger.warning("%s failed: %s", chat_name, e)
+        app.logger.warning("tutor_chat failed: %s", e)
         return jsonify({"error": str(e)}), 500
     if debug.get("error") or debug.get("finalize_error"):
         app.logger.warning(
-            "%s failed after retries: model=%s retries=%d error=%s", label,
+            "The tutor failed after retries: model=%s retries=%d error=%s",
             model, debug.get("response_retries", 0),
             debug.get("error") or debug.get("finalize_error"),
         )
-        debug.pop("move_proposals", None)
         return jsonify({"error": debug.get("user_error") or failure, "sources": [], "debug": debug}), 502
     return jsonify(payload(answer, sources, debug))
-
-
-@app.route("/api/tutor", methods=["POST"])
-def api_tutor():
-    """Agentic, deck-grounded tutor. Searches the deck and cites cards.
-    Read-only: it has no tools that change the collection.
-    Returns: {"answer", "sources", "debug"} or {"error": ...}.
-    """
-    return _chat_endpoint("tutor_chat", label="The tutor", proposals=False)
-
-
-@app.route("/api/agent", methods=["POST"])
-def api_agent():
-    """Organize tab: prepares moves / suspends from plain-English requests.
-    Returns: {"answer", "sources", "proposals", "debug"} or {"error": ...}.
-    Nothing changes until the user confirms a proposal in the UI.
-    """
-    return _chat_endpoint("agent_chat", label="Organize", proposals=True)
 
 
 def main() -> None:

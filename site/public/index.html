@@ -3,17 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Search your Anki deck, study with cited answers, and organize cards. Download Anki Agent for Mac.">
+  <meta name="description" content="Search your Anki notes, get answers with card citations or connect an assistant to your deck with the local MCP server.">
   <title>Anki Agent</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.4.0-pricing">
+  <link rel="stylesheet" href="style.css?v=1.5.0">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <header>
+  <header id="download">
     <div class="title"><img src="icon.svg" alt="" width="38" height="38"><h1>Anki Agent</h1></div>
-    <p class="intro">Find cards, ask questions with citations, and organize your study deck.</p>
-    <p class="provider">Use <a href="https://console.groq.com/">Groq</a>, <a href="https://openrouter.ai/">OpenRouter</a>, or both. Choose your model in the app.</p>
+    <p class="intro">Find cards and ask study questions with answers that cite your deck.</p>
+    <nav aria-label="Get started">
+      <a class="download-link" href="__DOWNLOAD_URL__">__DOWNLOAD_LABEL__</a>
+      <a href="#mcp">Connect an assistant</a>
+      <a href="#updates">What’s new</a>
+    </nav>
+    <p class="download-status">__DOWNLOAD_STATUS__</p>
   </header>
 
   <main id="main">
@@ -23,21 +28,25 @@
         <track kind="captions" src="demo.vtt?v=citations" srclang="en" label="Walkthrough captions" default>
         <a href="demo.mp4?v=citations">Download the demo video</a>.
       </video>
-      <p class="caption">Demo: version 1.3.1</p>
+      <p class="caption">Search and Tutor walkthrough · Recorded in version 1.3.1</p>
     </section>
-    <section id="download" aria-label="Download">
-      <a class="download-link" href="__DOWNLOAD_URL__">__DOWNLOAD_LABEL__</a>
-      <p class="download-status">__DOWNLOAD_STATUS__</p>
-      <p>Open the .dmg and drag Anki Agent into Applications. __SETUP_SUMMARY__ <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md">Setup and troubleshooting</a>.</p>
+    <section id="setup" aria-label="Installation">
+      <h2>Set up the Mac app</h2>
+      <p>Open the downloaded disk image and drag Anki Agent into Applications. __SETUP_SUMMARY__ <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md">Setup and troubleshooting</a>.</p>
     </section>
     <section id="updates" aria-labelledby="updates-title">
-      <h2 id="updates-title">What’s new in 1.4.0</h2>
+      <h2 id="updates-title">What’s new in 1.5.0</h2>
       <p class="release-status">__FEATURE_STATUS__</p>
       <ul>
-        <li><strong>Groq, OpenRouter, or both.</strong> Save either key or both; the model menu shows the choices you can use. <a href="https://openrouter.ai/">OpenRouter</a> adds GPT-6 Luna, Gemini 3.8 Flash, and Gemini 3.5 Flash Lite.</li>
-        <li><strong>Organize your cards (experimental).</strong> Preview moves, suspends, and unsuspends before confirming; undo them through Recent changes. Requires AnkiConnect.</li>
-        <li><strong>Chat controls.</strong> Clear chat, choose whether to keep history on close, and adjust tutor instructions and text size. Keys are saved locally without Keychain prompts.</li>
+        <li><strong>Question IDs.</strong> Choose a tag branch in your own collection and look up a list of numeric IDs locally. Copy one Anki search for the full block.</li>
+        <li><strong>More precise search.</strong> Filter by card state, page through results, and select individual notes. Refresh the index after syncing without quitting.</li>
+        <li><strong>Search and Tutor.</strong> The two-tab layout keeps manual moves in Search. Review the affected cards before confirming.</li>
       </ul>
+      <details>
+        <summary>Try a block of IDs</summary>
+        <p>Suppose your notes have tags like <code>Practice::SetA::123</code>. In <strong>Search → Question IDs</strong>, choose <code>Practice::SetA</code> and enter up to 100 numbers. The app shows missing IDs and counts matching notes once, even when several IDs point to them. Choose <strong>Copy full block</strong> and paste the result into Anki’s Browse window.</p>
+        <p>Matching uses your local tags. No question text, deck download or AI request is needed for this search.</p>
+      </details>
       <details>
         <summary>How the search options work</summary>
         <p><strong>Keyword search:</strong> matches words and tags locally, without an AI call. Start here when you know a term, such as <code>sucralfate</code>.</p>
@@ -46,10 +55,21 @@
         <p>Use <strong>Tutor</strong> for an explanation with card citations. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md">Read the search guide</a>.</p>
       </details>
     </section>
+    <section id="mcp" aria-labelledby="mcp-title">
+      <h2 id="mcp-title">Use Anki from your assistant</h2>
+      <p>Connect a local MCP client to your synced collection. Ask about review activity, search notes or preview a deck move by tag. The server runs independently of the Mac app and works with Anki closed.</p>
+      <blockquote>“Which topics have the lowest percentage of mature cards? Leave out suspended cards.”</blockquote>
+      <p>From the project folder, run <code>python3 install_mcp.py</code>. Add <code>--codex</code> to register with the Codex CLI. The default connection is read-only and requires no AnkiConnect.</p>
+      <p><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md">Install and verify the MCP server →</a></p>
+      <details>
+        <summary>What leaves my computer?</summary>
+        <p>Keyword and Question ID searches in the Mac app run locally. Tutor and AI search can send prompts and relevant card text to your selected provider. An MCP client receives the note content and images it requests. Ask for counts only when you don’t need the text.</p>
+      </details>
+    </section>
     <section id="pricing" aria-labelledby="pricing-title">
       <h2 id="pricing-title">Models and pricing</h2>
-      <p>We recommend <strong>GPT-6 Luna on OpenRouter</strong> or <strong>GPT-OSS 120B on Groq</strong> for low-cost everyday studying. Luna has the lowest listed token prices; GPT-OSS 120B combines low prices with Groq’s fast inference. Both offer fast, streaming replies for quick back-and-forth studying.</p>
-      <p>Anki Agent is free. With these models, modest requests can cost fractions of a cent: a total of 10,000 input tokens and 1,000 output tokens costs about <strong>0.15¢ with Luna</strong> or <strong>0.21¢ with GPT-OSS 120B</strong>.</p>
+      <p>For Tutor and AI search, choose a model from <a href="https://console.groq.com/">Groq</a> or <a href="https://openrouter.ai/">OpenRouter</a>. The prices below are a dated comparison. Check your provider’s rates before adding credit.</p>
+      <p>Anki Agent is free. At the prices below, a total of 10,000 input tokens and 1,000 output tokens costs about <strong>0.15¢ with Luna</strong> or <strong>0.21¢ with GPT-OSS 120B</strong>.</p>
       <div class="price-table" role="region" aria-label="Model pricing comparison" tabindex="0">
         <table>
           <caption>USD per 1 million tokens · checked November 13, 2026</caption>
@@ -64,7 +84,7 @@
         </table>
       </div>
       <p class="pricing-note">Standard list prices for uncached text. Follow each model link for current rates.</p>
-      <p class="pricing-note">The example is a token budget, not a measured cost per question. Questions can involve several calls; longer chats, retries, and Deep search use more tokens. Output includes billable reasoning. Routing, long-context rates, and fees can affect costs. Keyword search has no AI cost.</p>
+      <p class="pricing-note">Actual costs vary. One question can involve several calls. Longer chats, retries and Deep search use more tokens. Output includes billable reasoning. Routing, long-context rates, and fees can affect costs. Keyword search has no AI cost.</p>
     </section>
   </main>
 

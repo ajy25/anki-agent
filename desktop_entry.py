@@ -47,7 +47,7 @@ def smoke_test(report: Path):
                 CREATE TABLE cards (nid INTEGER, did INTEGER);
                 INSERT INTO cards VALUES (1,1),(2,2);
                 CREATE TABLE notes (id INTEGER, guid TEXT, flds TEXT, tags TEXT, mid INTEGER);
-                INSERT INTO notes VALUES (1,'first','First sample card',' sample ',1),(2,'second','Second sample card',' sample ',1);
+                INSERT INTO notes VALUES (1,'first','First sample card',' Practice::A::123 ',1),(2,'second','Second sample card',' Practice::A::123 ',1);
             """)
         original = collection.read_bytes()
         for deck, expected in (("Study", 2), ("Study::GI", 1)):
@@ -79,8 +79,16 @@ def smoke_test(report: Path):
         assert collection.read_bytes() == original, "Source collection was modified"
         page = client.get("/", base_url="http://127.0.0.1")
         assert b"setup-settings" in page.data
+        assert b'id="id-search"' in page.data and b'data-mode="agent"' not in page.data
+        search_result = client.get("/api/search?q=sample", base_url="http://127.0.0.1")
+        assert search_result.get_json()["total"] == 1
+        search_result.close()
+        ids = client.post("/api/question-ids", json={"ids": ["123"], "tag_prefix": "Practice::A"},
+                          base_url="http://127.0.0.1")
+        assert ids.status_code == 200 and ids.get_json()["total"] == 1, ids.data
+        ids.close()
         page.close()
-    report.write_text(json.dumps({"ok": True, "architecture": __import__("platform").machine(), "setup": True, "native_webview_module": True, "headless": True, "indexing": True, "deck_switching": True, "source_read_only": True, "openrouter": True}))
+    report.write_text(json.dumps({"ok": True, "architecture": __import__("platform").machine(), "setup": True, "native_webview_module": True, "headless": True, "local_search": True, "indexing": True, "deck_switching": True, "source_read_only": True, "openrouter": True}))
 
 
 if __name__ == "__main__":

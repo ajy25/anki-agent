@@ -57,7 +57,7 @@ class TutorSettingsTests(unittest.TestCase):
         (self.root / "tutor-settings.json").write_text("not valid JSON")
         self.assertEqual(tutor_settings.read_prompts(), tutor_settings.default_prompts())
 
-    def test_custom_instructions_reach_tutor_but_not_organize(self):
+    def test_custom_instructions_reach_tutor(self):
         custom = {"system_prompt": "Teach with diagrams.", "first_turn_format": "Use one paragraph."}
         tutor_settings.save_prompts(custom)
         with patch.object(llm, "_chat_with_retries", return_value=("", [], {})) as chat:
@@ -65,6 +65,3 @@ class TutorSettingsTests(unittest.TestCase):
             self.assertEqual(chat.call_args.kwargs["system_prompt"], custom["system_prompt"])
             self.assertEqual(chat.call_args.kwargs["first_turn_format"], custom["first_turn_format"])
             self.assertIs(chat.call_args.kwargs["tools"], llm.TUTOR_TOOLS)
-            llm.agent_chat([{"role": "user", "content": "Move cards"}])
-            self.assertIn(llm.AGENT_ORGANIZER_SYSTEM, chat.call_args.kwargs["system_prompt"])
-            self.assertNotIn(custom["system_prompt"], chat.call_args.kwargs["system_prompt"])

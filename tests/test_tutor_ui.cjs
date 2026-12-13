@@ -74,91 +74,84 @@ test("Tutor text size updates immediately, persists across renders, and rejects 
   assert.equal(f.node("#tutor-text-size").value, "1.5");
   assert.equal(f.run("setTutorTextScale('999')"), false);
   assert.equal(f.run("readTutorTextScale()"), 1.5);
-  f.run('state.mode = "agent"');
+  f.run('state.mode = "fast"');
   f.node("#tutor-shell").style["--tutor-text-scale"] = "1";
   f.run("applyTutorTextScale(1.5)");
   assert.equal(f.node("#tutor-shell").style["--tutor-text-scale"], "1");
 });
 
-test("Clear chat button clears only the current tab and cancels late replies", async () => {
-  for (const mode of ["tutor", "agent"]) {
-    const f = fixture({render: true});
-    f.run(`state.mode = "${mode}"; state.chatStore = {tutor: [{role:"user", content:"Tutor"}], agent: [{role:"user", content:"Organize"}]}; state.tutorMessages = state.chatStore[state.mode]; renderTutor();`);
-    assert.match(f.node("#results").innerHTML, /id="tutor-clear-chat">Clear chat/);
-    const pending = f.send("New question");
-    const request = f.requests.find(r => r.url === (mode === "tutor" ? "/api/tutor" : "/api/agent"));
-    f.node("#tutor-clear-chat").listeners.click();
-    assert(request.signal.aborted);
-    request.respond({answer: "Stale reply", sources: []});
-    await pending;
-    assert.deepEqual(f.state().tutorMessages, []);
-    assert.equal(f.state().chatStore[mode === "tutor" ? "agent" : "tutor"].length, 1);
-    assert.equal(f.node("#tutor-input").value, "");
-  }
+async function bootMode(f, mode) {
+  f.run('state.mode = "fast"; window.location.search = "?mode=' + mode + '";' +
+    'bindUi = applyModeUi = updatePlaceholder = () => {};' +
+    'loadStats = loadTags = loadDecks = async () => {};');
+  await f.run("boot()");
+}
+
+test("Old Organize bookmarks open Search without calling a chat endpoint", async () => {
+  const f = fixture();
+  await bootMode(f, "agent");
+  assert.equal(f.state().mode, "fast");
+  assert.deepEqual(f.requests, []);
 });
 
-test("Clear chat and automatic clearing work after browser startup wiring", async () => {
-  for (const mode of ["tutor", "agent"]) {
-    const storage = new Map();
-    const f = fixture({render:true, storage});
-    // Keep the real boot/render/reset wiring; stub unrelated page/data loading.
-    f.run(`window.location.search = "?mode=${mode}";
-      bindUi = applyModeUi = updatePlaceholder = () => {};
-      loadStats = loadTags = loadDecks = async () => {};`);
-    await f.run("boot()");
-    f.run(`state.chatStore = {
-      tutor: [{role:"user", content:"Tutor message"}],
-      agent: [{role:"user", content:"Organize message"}]
-    }; state.tutorMessages = state.chatStore[state.mode]; setClearChatOnClose(false);`);
-    f.node("#tutor-input").value = "Draft message";
-    const pending = f.send("Pending message");
-    const request = f.requests.find(r => r.url === (mode === "tutor" ? "/api/tutor" : "/api/agent"));
-    f.node("#tutor-clear-chat").listeners.click();
-    assert(request.signal.aborted);
-    request.respond({answer:"Late reply", sources:[]});
-    await pending;
-    assert.deepEqual(f.state().chatStore[mode], []);
-    assert.equal(f.state().chatStore[mode === "tutor" ? "agent" : "tutor"].length, 1);
-    assert.equal(f.node("#tutor-input").value, "");
-    assert.match(f.node("#tutor-messages").innerHTML, /tutor-empty/);
-    const reopened = fixture({storage});
-    reopened.run("restoreChatHistory()");
-    assert.deepEqual(reopened.state().chatStore[mode], []);
-    f.run("setClearChatOnClose(true); window.handleChatWindowClose();");
-    assert.deepEqual(f.state().chatStore, {tutor:[], agent:[]});
-  }
+test("Clear chat cancels pending replies and clears saved Tutor history", async () => {
+  const storage = new Map();
+  const f = fixture({render:true, storage});
+  await bootMode(f, "tutor");
+  assert.match(f.node("#results").innerHTML, /id="tutor-clear-chat">Clear chat/);
+  f.run('state.tutorMessages = [{role:"user", content:"Tutor message"}]; setClearChatOnClose(false);');
+  const pending = f.send("Pending message");
+  const request = f.requests[0];
+  assert.equal(request.url, "/api/tutor");
+  f.node("#tutor-clear-chat").listeners.click();
+  assert(request.signal.aborted);
+  request.respond({answer:"Late reply", sources:[]});
+  await pending;
+  assert.deepEqual(f.state().tutorMessages, []);
+  assert.equal(f.node("#tutor-input").value, "");
+  assert.match(f.node("#tutor-messages").innerHTML, /tutor-empty/);
+  const reopened = fixture({storage});
+  reopened.run("restoreChatHistory()");
+  assert.deepEqual(reopened.state().tutorMessages, []);
 });
 
-test("Automatic clearing defaults on and clears both tabs when hiding", () => {
+test("Automatic clearing defaults on, including when closing from Search", () => {
   const f = fixture();
   assert.equal(f.run("readClearChatOnClose()"), true);
-  f.run('state.chatStore = {tutor: [{role:"user", content:"Tutor"}], agent: [{role:"user", content:"Organize"}]}; state.tutorMessages = state.chatStore.tutor; handleChatWindowClose();');
-  assert.deepEqual(f.state().chatStore, {tutor: [], agent: []});
+  f.run('state.tutorMessages = [{role:"user", content:"Tutor"}]; state.mode = "fast"; handleChatWindowClose();');
+  assert.deepEqual(f.state().tutorMessages, []);
 });
 
-test("Settings toggle keeps chats across reopening without reviving Organize actions", () => {
+test("Only Tutor history survives reopening with saved legacy actions", () => {
   const storage = new Map();
-  const f = fixture({render: true, storage});
-  f.run('bindTutorSettings(); state.chatStore = {tutor: [{role:"user", content:"Tutor"}], agent: [{role:"assistant", content:"Organize", proposals:[{id:"old-action"}]}]}; state.tutorMessages = state.chatStore.tutor;');
+  const f = fixture({render:true, storage});
+  f.run('bindTutorSettings(); state.tutorMessages = [{role:"user", content:"Tutor"}];');
   f.node("#clear-chat-on-close").listeners.change({target:{checked:false}});
   f.run("handleChatWindowClose()");
-  assert.equal(f.state().tutorMessages.length, 1);
+  const history = JSON.parse(storage.get("ankiagent.chatHistory"));
+  history.agent = [{role:"assistant", content:"Organize", proposals:[{id:"old-action"}]}];
+  history.tutor[0].proposals = [{id:"old-action"}];
+  storage.set("ankiagent.chatHistory", JSON.stringify(history));
   const reopened = fixture({render:true, storage});
-  reopened.run('restoreChatHistory(); state.tutorMessages = state.chatStore.tutor; renderTutorMessages();');
+  reopened.run("restoreChatHistory(); renderTutorMessages(); persistChatHistory();");
   assert.equal(reopened.run("readClearChatOnClose()"), false);
-  assert.equal(reopened.state().tutorMessages[0].content, "Tutor");
-  assert.equal(reopened.state().chatStore.agent[0].content, "Organize");
-  assert.equal(reopened.state().chatStore.agent[0].proposals, undefined);
-  reopened.run("resetTutor()");
-  const afterClear = fixture({storage});
-  afterClear.run("restoreChatHistory()");
-  assert.deepEqual(afterClear.state().chatStore.tutor, []);
-  assert.equal(afterClear.state().chatStore.agent.length, 1);
+  assert.deepEqual(reopened.state().tutorMessages, [{role:"user", content:"Tutor"}]);
+  assert.deepEqual(JSON.parse(storage.get("ankiagent.chatHistory")), {tutor:reopened.state().tutorMessages});
   reopened.run("setClearChatOnClose(true)");
   assert.equal(storage.has("ankiagent.chatHistory"), false);
-  assert.equal(reopened.state().chatStore.agent.length, 1); // preference doesn't clear the visible session
+  assert.equal(reopened.state().tutorMessages.length, 1);
   reopened.run("handleChatWindowClose()");
-  assert.deepEqual(reopened.state().chatStore, {tutor: [], agent: []});
+  assert.deepEqual(reopened.state().tutorMessages, []);
+});
+
+test("Tutor ignores any change proposals in a response", async () => {
+  const f = fixture({render:true});
+  const pending = f.send("Move cards");
+  f.requests[0].respond({answer:"Read only", sources:[], proposals:[{nids:[1], target:"GI"}]});
+  await pending;
+  assert.equal(f.state().tutorMessages.at(-1).content, "Read only");
+  assert.equal(f.state().tutorMessages.at(-1).proposals, undefined);
+  assert.doesNotMatch(f.node("#tutor-messages").innerHTML, /move-proposal/);
 });
 
 test("Default startup discards old saved history and corrupt history is ignored", () => {
@@ -169,7 +162,7 @@ test("Default startup discards old saved history and corrupt history is ignored"
   storage.set("ankiagent.clearChatOnClose", "false");
   storage.set("ankiagent.chatHistory", "broken JSON");
   f.run("restoreChatHistory()");
-  assert.deepEqual(f.state().chatStore, {tutor: [], agent: []});
+  assert.deepEqual(f.state().tutorMessages, []);
 });
 
 test("Tutor settings load, restore defaults in the editor, and save edited instructions", async () => {
@@ -218,60 +211,11 @@ test("A stale settings load cannot overwrite a reopened editor", async () => {
   assert.equal(f.node("#tutor-system-prompt").value, "Current");
 });
 
-test("Organize checks on entry and shows setup instructions when Anki is unavailable", async () => {
-  const f = fixture();
-  f.run('state.mode = "agent"; renderTutor();');
-  assert.equal(f.requests[0].url, "/api/anki/status");
-  assert.match(f.node("#results").innerHTML, /Tools → Add-ons → Get Add-ons/);
-  assert.match(f.node("#results").innerHTML, /2055492159/);
-  assert.equal(f.node("#organize-check-again").disabled, true);
-  f.requests[0].respond({error: "Couldn't reach Anki."}, 503);
-  await new Promise(setImmediate);
-  assert.equal(f.node("#organize-connection").dataset.state, "unavailable");
-  assert.equal(f.node("#organize-connection-help").hidden, false);
-  assert.equal(f.node("#organize-check-again").textContent, "Check again");
-  assert.equal(f.node("#organize-check-again").disabled, false);
-  const retry = f.run("checkOrganizeConnection()");
-  f.requests[1].respond({connected: true});
-  await retry;
-  assert.equal(f.node("#organize-connection").dataset.state, "connected");
-  assert.equal(f.node("#organize-connection-help").hidden, true);
-  assert.equal(f.node("#organize-check-again").hidden, true);
-});
-
 test("Tutor does not check AnkiConnect or display Organize setup", () => {
   const f = fixture();
   f.run("renderTutor()");
   assert.equal(f.requests.length, 0);
   assert.doesNotMatch(f.node("#results").innerHTML, /organize-connection/);
-});
-
-test("Connection failures allow retry and insert error text without interpreting HTML", async () => {
-  const f = fixture();
-  f.run('state.mode = "agent"');
-  const pending = f.run("checkOrganizeConnection()");
-  f.requests[0].reject(new Error("<img src=x onerror=alert(1)>"));
-  await pending;
-  assert.equal(f.node("#organize-connection-status").textContent, "<img src=x onerror=alert(1)>");
-  assert.equal(f.node("#organize-check-again").disabled, false);
-  assert.equal(f.node("#organize-connection-help").hidden, false);
-});
-
-test("Stale connection checks cannot overwrite newer results or update Tutor", async () => {
-  const f = fixture();
-  f.run('state.mode = "agent"');
-  const old = f.run("checkOrganizeConnection()");
-  const latest = f.run("checkOrganizeConnection()");
-  f.requests[1].respond({connected: true});
-  await latest;
-  f.requests[0].respond({error: "Old failure"}, 503);
-  await old;
-  assert.equal(f.node("#organize-connection").dataset.state, "connected");
-  const leaving = f.run("checkOrganizeConnection()");
-  f.run('state.mode = "tutor"');
-  f.requests[2].respond({error: "Late failure"}, 503);
-  await leaving;
-  assert.notEqual(f.node("#organize-connection-status").textContent, "Late failure");
 });
 
 test("New chat aborts its request and ignores a reply that arrives afterwards", async () => {
@@ -598,7 +542,7 @@ test("Interrupted search stream retains reasoning without a generating indicator
   assert.match(f.node("#results").innerHTML, /stream ended/);
 });
 
-function organizeFixture() {
+function moveFixture() {
   const f = fixture();
   f.node("#move-dialog").querySelector = (s) => f.node(`#move-dialog ${s}`);
   f.run("mountPreviewCards = () => {}; loadDecks = () => {}; ");
@@ -609,7 +553,7 @@ const movePreview = (token) => ({preview_id: token, cards_to_move: 2, notes: 1,
   target: "GI", target_exists: true, from_decks: []});
 
 test("Move confirmation sends the reviewed token and requires a new preview after failure", async () => {
-  const f = organizeFixture();
+  const f = moveFixture();
   f.run('openMoveDialog({nids:[1]})');
   f.requests[0].respond({decks:["GI"]});
   f.node("#move-target").value = "GI";
@@ -632,7 +576,7 @@ test("Move confirmation sends the reviewed token and requires a new preview afte
 });
 
 test("Out-of-order move previews cannot restore an older confirmation token", async () => {
-  const f = organizeFixture();
+  const f = moveFixture();
   f.run('openMoveDialog({nids:[1]})');
   f.requests[0].respond({decks:[]});
   f.node("#move-target").value = "GI";
@@ -649,7 +593,7 @@ test("Out-of-order move previews cannot restore an older confirmation token", as
 });
 
 test("A preview from a closed move dialog cannot authorize another selection", async () => {
-  const f = organizeFixture();
+  const f = moveFixture();
   f.run('openMoveDialog({nids:[1]})');
   f.requests[0].respond({decks:[]});
   f.node("#move-target").value = "GI";
@@ -663,44 +607,8 @@ test("A preview from a closed move dialog cannot authorize another selection", a
   assert.equal(f.run("moveUi.previewId"), null);
 });
 
-test("Card confirmation sends its preview token and cannot be retried blindly", async () => {
-  const f = organizeFixture();
-  const opening = f.run('openCardActionDialog({action:"suspend",deck:"GI"})');
-  f.requests[0].respond({preview_id:"card-token",cards_to_change:1,change_nids:[2]});
-  await opening;
-  const button = f.node('#move-dialog [data-act="confirm"]');
-  assert.equal(button.disabled, false);
-  const applying = button.listeners.click();
-  assert.equal(f.requests[1].payload.preview_id, "card-token");
-  await button.listeners.click();
-  assert.equal(f.requests.length, 2);
-  f.requests[1].respond({error:"Outcome uncertain; check Recent changes"}, 503);
-  await applying;
-  assert.equal(button.disabled, true);
-  assert.equal(f.node('#move-dialog [data-act="preview"]').disabled, false);
-  await button.listeners.click();
-  assert.equal(f.requests.length, 2);
-});
-
-test("A late card preview cannot overwrite a newly opened dialog", async () => {
-  const f = organizeFixture();
-  const old = f.run('openCardActionDialog({action:"suspend",deck:"Old"})');
-  f.node("#move-dialog").close();
-  const fresh = f.run('openCardActionDialog({action:"suspend",deck:"New"})');
-  f.requests[1].respond({preview_id:"new",cards_to_change:2,change_nids:[2]});
-  await fresh;
-  f.requests[0].respond({preview_id:"old",cards_to_change:99,change_nids:[1]});
-  await old;
-  assert.match(f.node("#move-preview").innerHTML, /<b>2<\/b>/);
-  const applying = f.node('#move-dialog [data-act="confirm"]').listeners.click();
-  assert.equal(f.requests[2].payload.preview_id, "new");
-  assert.equal(f.requests[2].payload.deck, "New");
-  f.requests[2].respond({changed:2,id:"saved"});
-  await applying;
-});
-
 test("Uncertain history is visibly distinguished from confirmed changes", async () => {
-  const f = organizeFixture();
+  const f = moveFixture();
   const loading = f.run("loadMoveHistory()");
   f.requests[0].respond({moves:[{id:"recover",status:"uncertain",cards:2,target:"GI",created:1}]});
   await loading;
@@ -751,4 +659,43 @@ test("Combined model picker remembers the selected provider's model and rejects 
   f.run('bindModelPicker()');
   assert.equal(f.state().model, 'openai/gpt-oss-120b');
   assert.equal(f.run('setModel("google/gemini-2.5-flash-lite")'), false);
+});
+
+test("Clearing a search removes stale selections and move actions", async () => {
+  const f = fixture();
+  f.run('state.mode="fast"; setCopyAllIds([101,102]); state.selected.add(101);');
+  await f.run("runSearch()");
+  assert.deepEqual(f.state().lastIds, []);
+  assert.equal(f.node("#move-to-deck").hidden, true);
+  assert.equal(f.node("#copy-all-ids").hidden, true);
+});
+
+test("Question IDs only go to the local lookup route and reject prose", async () => {
+  const f = fixture();
+  f.run('state.mode="fast"; state.byId=true');
+  f.node("#id-branch").value = "Local::A";
+  f.node("#q").value = "123, 456";
+  const pending = f.run("runSearch()");
+  assert.equal(f.requests[0].url, "/api/question-ids");
+  assert.deepEqual(f.requests[0].payload.ids, ["123", "456"]);
+  assert.equal(f.requests[0].payload.tag_prefix, "Local::A");
+  assert.equal(f.requests[0].payload.q, undefined);
+  f.requests[0].respond({results:[],total:0});
+  await pending;
+  f.node("#q").value = "not a number";
+  await f.run("runSearch()");
+  assert.equal(f.requests.length, 1);
+  assert.match(f.node("#results").innerHTML, /numeric IDs/);
+});
+
+test("Checked notes carry over to another page only for the same search", async () => {
+  const f = fixture();
+  f.run('state.mode="fast"; setCopyAllIds([1,2]); state.selected.add(1); setCopyAllIds([3,4]);');
+  assert.deepEqual(f.state().lastIds,[1]);
+  f.node("#q").value = "fresh";
+  const pending = f.run("runSearch()");
+  assert.deepEqual(f.state().lastIds,[]);
+  f.requests[0].respond({results:[],total:0});
+  await pending;
+  assert.equal(f.run("state.selected.size"),0);
 });

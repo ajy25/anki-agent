@@ -31,8 +31,17 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-mcp.txt
-      - run: python -m pip install -r requirements-mcp.txt
-      - run: python -m unittest discover -s tests -p test_mcp.py -v
+      - name: Install MCP and verify the generated local client configuration
+        run: |
+          python -c 'import csv, sys; csv.writer(sys.stdout, delimiter="\t").writerow(["study", "answer"] + [""]*15 + ["note", "tag"])' > "Example notes.txt"
+          python install_mcp.py --collection "Example notes.txt" > mcp.local.json
+          python -c 'import json, pathlib; c = json.load(open("mcp.local.json"))["mcpServers"]["ankiagent"]; assert all(pathlib.Path(p).is_absolute() for p in (c["command"], c["args"][0]))'
+      - name: Verify native moves and undo on disposable Anki collections
+        run: |
+          python -m venv "$RUNNER_TEMP/native-anki"
+          export ANKI_TEST_PYTHON="$RUNNER_TEMP/native-anki/bin/python"
+          "$ANKI_TEST_PYTHON" -m pip install anki==25.9.4
+          .venv-mcp/bin/python -m unittest discover -s tests -p 'test_mcp*.py' -v
 
   website:
     name: Website checks

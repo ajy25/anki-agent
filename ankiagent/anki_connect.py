@@ -1,4 +1,4 @@
-"""Minimal AnkiConnect client — the only code path that writes to Anki.
+"""Minimal AnkiConnect client — for manual desktop moves and undo.
 
 AnkiConnect is an Anki add-on (code 2055492159) that exposes a JSON API on
 http://127.0.0.1:8765 while Anki is running. Going through it means Anki itself
@@ -63,7 +63,7 @@ def check(*, timeout: float = TIMEOUT, collection_path: Path | None = None) -> i
     if collection_path is not None:
         collection = Path(collection_path).expanduser().resolve()
         if collection.name != "collection.anki2":
-            raise AnkiConnectError("Organize needs a live collection.anki2 selected in Setup.")
+            raise AnkiConnectError("Moving or restoring cards requires a live collection.anki2 selected in Setup.")
         # AnkiConnect reports the open profile's actual media directory, so
         # equally named profiles in different Anki data folders cannot match.
         media = invoke("getMediaDirPath", timeout=timeout)

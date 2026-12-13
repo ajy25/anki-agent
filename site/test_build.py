@@ -11,7 +11,7 @@ spec.loader.exec_module(site)
 
 def release(version="1.3.1", date="2026-11-07T12:00:00Z", **extra):
     name = f"Anki-Agent-{version}-macOS-arm64-preview.dmg"
-    return {"published_at": date, "draft": False,
+    return {"published_at": date, "draft": False, "tag_name": f"v{version}",
             "assets": [{"name": name, "browser_download_url":
                 f"https://github.com/ajy25/anki-agent/releases/download/v{version}/{name}"}], **extra}
 
@@ -50,17 +50,30 @@ class SiteBuildTests(unittest.TestCase):
 
     def test_new_features_do_not_mislabel_the_existing_download(self):
         for releases, upcoming in (([release()], True), ([release("1.4.0", draft=True), release()], True),
-                                    ([release("1.4.0")], False)):
+                                    ([release("1.4.0")], True), ([release("1.5.0")], False)):
             with self.subTest(upcoming=upcoming), tempfile.TemporaryDirectory() as temporary:
                 site.build(Path(temporary), releases)
                 page = (Path(temporary) / "index.html").read_text()
                 self.assertEqual("Coming in the next release." in page, upcoming)
                 self.assertEqual("Available in the current download." in page, not upcoming)
-                self.assertIn("Version 1.3.1" if upcoming else "Version 1.4.0", page)
+                self.assertIn("Version " + site.select_download(releases)["version"], page)
                 if upcoming:
-                    self.assertNotIn("/releases/download/v1.4.0/", page)
+                    self.assertNotIn("/releases/download/v1.5.0/", page)
                 else:
                     self.assertIn("Add a Groq key, an OpenRouter key, or both", page)
+
+    def test_draft_and_incomplete_assets_keep_previous_download(self):
+        old = release("1.4.0")
+        incomplete = release("1.5.0")
+        incomplete["assets"][0]["state"] = "starter"
+        for candidate in (release("1.5.0", draft=True), release("1.5.0", tag_name="v1.4.0"), incomplete):
+            with self.subTest(candidate=candidate), tempfile.TemporaryDirectory() as temporary:
+                site.build(Path(temporary), [candidate, old])
+                page = (Path(temporary) / "index.html").read_text()
+                self.assertIn("/releases/download/v1.4.0/", page)
+                self.assertNotIn("/releases/download/v1.5.0/", page)
+                self.assertIn('href="#mcp"', page)
+                self.assertIn("docs/MCP.md", page)
 
     def test_missing_assets_and_anchors_fail_validation(self):
         with tempfile.TemporaryDirectory() as temporary:

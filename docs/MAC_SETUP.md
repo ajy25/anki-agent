@@ -17,7 +17,9 @@ Anki Agent reads the collection on your Mac. Cards that are only on AnkiWeb or y
 
 The download supports Macs with Apple silicon. Check ** → About This Mac** for an Apple M-series chip.
 
-**Current public download:** [Anki Agent 1.4.0](https://github.com/ajy25/anki-agent/releases/download/v1.4.0/Anki-Agent-1.4.0-macOS-arm64-preview.dmg). Connect Groq, OpenRouter, or both using the setup steps below.
+[Check the available version](https://ajy25.github.io/anki-agent/#download). To upgrade, quit Anki Agent with **Command-Q**, then drag the new copy into Applications and choose **Replace**. Your preferences and saved keys live outside the app. If you use the ZIP, extract it first.
+
+In 1.5.0, **Search** and **Tutor** are the only tabs. For previous moves, open **Search → Move to deck → Recent changes**. The optional [MCP server](MCP.md) installs separately.
 
 ### If macOS blocks the first open
 
@@ -73,7 +75,7 @@ Choose the collection file rather than `collection.media`, a backup, or an expor
 
 ## 5. Ask your first question
 
-Use the **AI model** dropdown at the top of the app. It shows only the services for which you have saved keys. With both keys saved, models are grouped under **Groq** and **OpenRouter**; choosing a model selects its service automatically. The selected model is used for Tutor, AI assist, Deep search, and Organize. You can switch models without reopening Setup.
+Use the **AI model** dropdown at the top of the app. It shows only the services for which you have saved keys. With both keys saved, models are grouped under **Groq** and **OpenRouter**; choosing a model selects its service automatically. The selected model is used for Tutor, AI assist, and Deep search. You can switch models without reopening Setup.
 
 Try a question your deck covers, for example:
 
@@ -87,7 +89,8 @@ We recommend **GPT-6 Luna on OpenRouter** or **GPT-OSS 120B on Groq** for low-co
 
 Open **Search** and choose one of these options:
 
-- **Neither option selected:** enter a known term such as `sucralfate` for a local keyword search.
+- **Question IDs** (1.5.0) matches up to 100 numbers under a tag branch. For a tag like `Practice::SetA::123`, choose `Practice::SetA` and enter `123`. Use **Copy full block** to paste the combined search into Anki’s Browse window.
+- **Keyword search** with all options off lets you enter a known term such as `sucralfate` for a local keyword search.
 - **AI assist:** describe a topic, such as “drugs that protect gastric ulcers.” AI explores your deck's tags and tries keywords, then returns cards matching its search.
 - **Deep search:** describe a more specific criterion, such as “gastric ulcer treatments that protect the mucosa rather than suppress acid.” AI finds possible matches, then screens short card excerpts and gives a reason for each card kept.
 
@@ -100,9 +103,9 @@ Expand **How do the search options differ?** below the search box for a reminder
 - **Change keys or decks:** open **Setup**, or **Settings → API key & Anki deck…**. Keep saved keys by leaving their fields blank, then save.
 - **Change models:** use the **AI model** dropdown. The choice is remembered and applies to your next request.
 - **Start a new conversation:** click **Clear chat**. Tutor settings include the option to clear history when the app closes or opens.
-- **After syncing new cards:** quit Anki Agent with **Command-Q** and reopen it to refresh the index.
+- **After syncing new cards**, choose **Search → Refresh deck** in 1.5.0. With 1.4.0, quit with **Command-Q** and reopen the app.
 - **Optional shortcut:** enable **Control + Option + Space** in Setup to show or hide the app. The clear-history preference controls whether reopening starts a fresh conversation.
-- **Organize cards (experimental):** install [AnkiConnect](https://ankiweb.net/shared/info/2055492159), keep Anki open, and review every proposed change before confirming. Search and Tutor work without AnkiConnect.
+- **Move search results to a deck** by choosing **Move to deck…**, entering a destination, reviewing the cards and confirming. Open **Recent changes** in that dialog to undo a change. For moves and undo, install [AnkiConnect](https://ankiweb.net/shared/info/2055492159) and leave the matching Anki profile open. Search and Tutor work without the add-on.
 
 ## Update the app
 
@@ -125,7 +128,7 @@ Quit Anki Agent, download the new `.dmg`, and drag the app into Applications. Ch
 
 ## Where your data goes
 
-- Your Anki collection stays on your Mac. Search and Tutor read it; Organize makes only the changes you confirm through AnkiConnect.
+- Your Anki collection stays on your Mac. Search and Tutor are read-only. You can move cards manually and undo previous changes through AnkiConnect.
 - Questions, conversation context, and relevant card text are sent to the service for the model you select. OpenRouter routes these requests to its model providers. Your account’s routing and data policies apply; Anki Agent does not enforce zero data retention.
 - Keys are stored as plain text in `~/Library/Application Support/Anki Agent/.env`, with access restricted to your Mac account. Keep this file private. The app does not use Keychain.
 - Settings, the search index, and logs are stored in the same Anki Agent folder.

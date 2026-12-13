@@ -2,17 +2,20 @@
 
 User-visible changes are recorded here, newest version first.
 
-## Unreleased
+## 1.5.0 · Mac preview and local MCP server
 
-- Optional MCP server for note-level search, exact UWorld ID lookup, tag discovery,
-  full-note and image inspection, and snapshot card state. Works without
-  AnkiConnect or a running Anki instance; all MCP tools are read-only.
-- Snapshot card statistics include mature/young/new/learning counts, optional
-  deck/tag filters, suspended/buried controls, and explicit maturity definitions.
-- Supplementary fields are now searchable; original named fields and cloze numbers
-  are preserved for inspection.
-- Index builds use coherent SQLite snapshots and preserve the previous cache if
-  rebuilding fails. MCP maintains a separate cache and reports source freshness.
+### Desktop
+
+- Look up up to 100 numeric IDs under a tag branch from your collection. Copy one Anki search for the whole block and see which IDs had no matches.
+- Filter notes by card state, select across pages and refresh after syncing. Search and Tutor apply deck and tag filters before limiting results.
+- Search and Tutor are now the two desktop tabs. We retired Organize chat. Use **Search → Move to deck** to preview manual moves or open **Recent changes** to undo one. Moves respect the source deck and its subdecks.
+
+### MCP
+
+- Run `python3 install_mcp.py` to choose a profile, install dependencies and verify the connection. Add `--codex` to register with the Codex CLI. AnkiConnect is unnecessary.
+- Browse tags and decks, search notes, inspect images and check daily activity. Compare maturity by topic, count cards for a block of IDs or find cards with frequent lapses.
+- Preview moves by tag in read-only mode. Optional local editing uses Anki’s native API with a backup, verification and a separately previewed undo.
+- **Upgrade** — Restart the client. Use `browse_tags(id_branches=true)` and pass a matching `tag_prefix` to `lookup_question_ids`. This replaces the old `exam` and `bank` parameters.
 
 ## [1.4.0 (preview)](https://github.com/ajy25/anki-agent/releases/tag/v1.4.0) — 2026-11-13
 

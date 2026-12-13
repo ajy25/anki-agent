@@ -69,20 +69,20 @@ Regression tests use the actual OpenAI SDK with mock HTTP/SSE responses, includi
 
 ## Study features
 
-- **MCP** exposes note-level retrieval directly to an external assistant, without a model-provider key. See [MCP setup and tool reference](MCP.md). Install `requirements-mcp.txt` separately from the desktop dependencies.
+- **MCP** exposes note retrieval, deck browsing, daily review statistics and tag-based move previews. Optional STDIO editing delegates verified moves to Anki's native Python in an isolated process. No AnkiConnect or model key is required. See [MCP setup and tool reference](MCP.md). Install `requirements-mcp.txt` separately from the desktop dependencies.
 - **Keyword search** runs the local indexed text/tag search without a model call. See the [search guide](SEARCH.md) for the user-facing comparison.
 - **AI assist** (`assisted_search`) uses a tool loop to discover tags, browse the tag tree, and probe keyword searches. It returns an AND/OR keyword-and-tag plan, which is executed locally against the selected deck. There is no per-result model screening. The UI endpoint returns matches up to its 100,000-result safety bound.
 - **Deep search** (`deep_search`) first builds a broader plan and retrieves up to `DEEP_SCREEN_HARD_MAX` (400) candidates. When no candidates match, it tries relaxed tag-only or keyword-only plans. Above `DEEP_SCREEN_THRESHOLD` (120), it asks for refinement or confirmation before screening. Screening sends short front/back summaries (280-character text budget plus topic tags), in batches of 12 with up to four concurrent calls, and keeps the cards the model selects with brief reasons. It does not read full cards or evaluate the entire collection. Failed screening batches are reported as incomplete results.
 - **Tutor** (`/api/tutor`, `tutor_chat`) streams replies that cite source cards. It is read-only: its tools are `search_deck` and `read_note`. Failed responses retry up to three times after the initial attempt, for at most four attempts.
-- Tutor, Organize, AI assist, and Deep search expose model-returned reasoning and tool activity in a collapsible **Thinking** panel. If no reasoning is returned, the panel states that. Keyword search does not invoke the model.
+- Tutor, AI assist, and Deep search expose model-returned reasoning and tool activity in a collapsible **Thinking** panel. If no reasoning is returned, the panel states that. Keyword search does not invoke the model.
 - The model picker is available in both desktop and browser views. **Settings → AI model…** focuses it on Mac. The combined menu groups models by provider and remembers the selected model for subsequent requests.
-- **Tutor → Settings** (also **Settings → Tutor settings…** on Mac) edits the Tutor system prompt and first-reply instructions through `/api/tutor/settings`. Instructions are stored in `tutor-settings.json` in the app data folder and read for each new Tutor request. The Tutor toolbar's text-size control is stored locally in the browser and scales conversation text and the composer. Organize keeps its own instructions and text size.
-- **Move to deck** moves every card of the current results into another deck through [AnkiConnect](https://ankiweb.net/shared/info/2055492159) (Anki must be running). The **Organize** tab (`/api/agent`, `agent_chat`) is the only chat that can prepare changes: `propose_move` and `propose_card_action` (suspend/unsuspend, e.g. "in my GI deck, suspend everything except GERD"). They find cards (browsing the tag tree) and match deck names, and return proposals; nothing changes until the user confirms the preview, which lists every affected card (compact rows that expand to the full card, 50 at a time, via `/api/notes`). Each move's original decks are logged to `move_history.json` in the app data folder (newest 50 kept) for undo. Set `ANKICONNECT_URL` for a non-default address.
+- **Tutor → Settings** (also **Settings → Tutor settings…** on Mac) edits the Tutor system prompt and first-reply instructions through `/api/tutor/settings`. Instructions are stored in `tutor-settings.json` in the app data folder and read for each new Tutor request. The Tutor toolbar's text-size control is stored locally in the browser and scales conversation text and the composer.
+- **Move to deck** lets the user choose the destination for checked notes across pages or the current page if none are checked, preview the affected cards and confirm the move. Expandable rows load notes in batches of 50 through `/api/notes`. Manual moves and undo require the matching Anki profile to be open with [AnkiConnect](https://ankiweb.net/shared/info/2055492159). Set `ANKICONNECT_URL` for a non-default address. The desktop app records original decks in `move_history.json` in the app data folder. **Recent changes** also supports undo for earlier suspension changes.
 - Card images load from `collection.media` beside the collection. For another media location, set `MEDIA_DIR`. Clicking an image opens a larger view.
 
-Organize verifies that Anki's open profile matches the collection selected in Setup. Move and suspend confirmations require a one-use server preview, valid for ten minutes; changed selections require a new preview. Undo records are tied to their original collection. Older records without a collection identity cannot be safely undone through the app. If Anki's response is lost or a change cannot be verified, its recovery record remains in **Recent changes**, marked **Outcome unconfirmed**, even beyond the normal history limit. Check Anki or use Undo before trying the action again.
+Only cards within the chosen source deck and its subdecks move. The desktop app verifies that Anki's open profile matches the collection selected in Setup. Confirming a move requires a single-use preview that expires after ten minutes. Changing the selection requires a new preview. Undo records are tied to their original collection. Older records without a collection identity cannot be safely undone through the app. If Anki's response is lost or a change cannot be verified, its recovery record remains in **Recent changes**, marked **Outcome unconfirmed**, even beyond the normal history limit. Check Anki or use Undo before trying the action again.
 
-The collection is read without modification, except for moves and suspend/unsuspend actions the user confirms, which go through AnkiConnect. AI features send questions and relevant card text to the selected provider; OpenRouter routes these requests to its underlying providers. Citations help verify answers; they do not guarantee correctness.
+Desktop AI features have read-only access to the collection. AI features send questions and relevant card text to the selected provider; OpenRouter routes these requests to its underlying providers. Citations help verify answers; they do not guarantee correctness.
 
 ## Refresh the source app's index
 
@@ -133,8 +133,14 @@ ankiagent/
   llm.py                AI search and tutor
   llm_client.py         Model/provider clients
   providers.py          Desktop provider metadata and credential names
-  anki_connect.py       AnkiConnect client (the only code that writes to Anki)
-  organize.py           Move / suspend preview, apply, and the undo log
+  anki_connect.py       AnkiConnect client for manual desktop moves and undo
+  organize.py           Desktop move preview, confirmation and undo history
+  study.py              Numeric tag branches, block summaries and study statistics
+  mcp_server.py         MCP registration and CLI
+  mcp_setup.py          Installer verification and client settings
+  mcp_collection.py     Read-only deck and daily review queries
+  mcp_organize.py       Tag-based preview, inspection and change history
+  native_moves.py       Isolated Anki worker for backups, moves and reversal
   templates/            HTML pages
   static/               Styles and scripts
 packaging/              Standalone Mac builds and release instructions

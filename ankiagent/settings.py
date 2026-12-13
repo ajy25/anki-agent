@@ -109,9 +109,13 @@ class SettingsStore:
 
 
 def discover_profiles(home: Path | None = None) -> list[dict]:
-    root = (home or Path.home()) / "Library" / "Application Support" / "Anki2"
-    if not root.exists():
-        return []
+    home = home or Path.home()
+    roots = [home / "Library" / "Application Support" / "Anki2"]
+    if sys.platform == "win32":
+        roots.append(Path(os.getenv("APPDATA") or home / "AppData" / "Roaming") / "Anki2")
+    elif sys.platform.startswith("linux"):
+        roots.extend([Path(os.getenv("XDG_DATA_HOME") or home / ".local" / "share") / "Anki2",
+                      home / ".var" / "app" / "net.ankiweb.Anki" / "data" / "Anki2"])
+    paths = {p for root in roots for p in root.glob("*/collection.anki2") if p.is_file()}
     return [{"name": path.parent.name, "path": str(path)}
-            for path in sorted(root.glob("*/collection.anki2"), key=lambda p: p.parent.name.casefold())
-            if path.is_file()]
+            for path in sorted(paths, key=lambda p: (p.parent.name.casefold(), str(p)))]

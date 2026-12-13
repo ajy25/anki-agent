@@ -147,7 +147,7 @@ def parse_query(q: str) -> ParsedQuery:
             continue
         if low.startswith("guid:"):
             val = tok[5:].strip('"')
-            val = re.sub(r"[^A-Za-z0-9\-]", "", val)
+            # Anki GUIDs use punctuation. Both search paths bind and LIKE-escape this value.
             if val:
                 guid_prefix = val
             continue
@@ -167,7 +167,7 @@ def parse_query(q: str) -> ParsedQuery:
             fts_parts.append(safe)
 
     return ParsedQuery(
-        fts=" ".join(fts_parts),
+        fts=(" AND " if any(":(" in term for term in fts_parts) else " ").join(fts_parts),
         tag_filters=tag_filters,
         guid_prefix=guid_prefix,
     )
@@ -256,6 +256,9 @@ def _decks_by_guid(
 def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
     if not guids:
         return {}
+    if len(guids) > 900:
+        return {g: n for i in range(0, len(guids), 900)
+                for g, n in _hydrate(con, guids[i:i + 900]).items()}
     placeholders = ",".join("?" * len(guids))
     rows = con.execute(
         f"""SELECT guid, front, back, front_html, back_html, extras, tags_raw, deck, nid, fields_html
@@ -282,209 +285,124 @@ def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
     return out
 
 
-def fast_search(
-    query: str,
-    *,
-    limit: int = 50,
-    tags: Iterable[str] = (),
-    exact_tags: Iterable[str] = (),
-    any_tags: Iterable[str] = (),
-    any_keywords: Iterable[str] = (),
-    deck: str = "",
-) -> list[dict]:
-    """Return a ranked list of notes matching the query.
+def fast_search(query: str, *, limit: int = 50, **filters) -> list[dict]:
+    """Bounded retrieval for Tutor, AI assist and Deep search."""
+    return search_page(query, limit=limit, **filters)["results"]
 
-    `tags` — substring tag filters (also gathered from `tag:` operators in
-    the query string). A note passes if each substring appears somewhere in
-    its tags (AND across filters).
 
-    `exact_tags` — full-path tag strings that must be present verbatim on
-    the note (AND across filters). Used by sidebar/chip clicks where we
-    want precise filtering (e.g. so "Only_Step_1" doesn't also match
-    "Only_Step_1&2_Overlap").
-
-    `any_tags` — an OR group of tag substrings: a note passes if AT LEAST
-    one of them appears in its tags. ANDed with the other tag filters.
-
-    `any_keywords` — an OR group of free-text terms: a note matches if it
-    contains AT LEAST one of them. Compiled into the FTS query and ANDed with
-    `query`'s terms.
-
-    `deck` — restrict to a deck subtree: a note passes if one of its decks is
-    this exact path or a subdeck of it. Empty = no deck restriction.
-    """
+def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = False,
+                tags: Iterable[str] = (), exact_tags: Iterable[str] = (),
+                any_tags: Iterable[str] = (), any_keywords: Iterable[str] = (),
+                deck: str = "", state: str = "", question_tags: list[str] | None = None) -> dict:
+    """Apply all filters in SQLite before ranking and pagination."""
     con = get_conn()
     parsed = parse_query(query)
-    # Merge UI substring filters with in-query ones.
-    sub_tags = list(parsed.tag_filters) + [t for t in tags if t]
-    exact_tags = [t for t in exact_tags if t]
-    any_tags = [t for t in any_tags if t]
-    any_keywords = [k for k in (str(k).strip() for k in any_keywords) if k]
-    deck = (deck or "").strip()
-    has_tag_filter = bool(sub_tags or exact_tags or any_tags)
-    need_post = has_tag_filter or bool(deck)
+    where, args = [], []
+    if parsed.guid_prefix:
+        where.append("n.guid LIKE ? ESCAPE char(92)")
+        args.append(_like_escape(parsed.guid_prefix) + "%")
+    deck = deck.strip()
+    if deck:
+        where.append("EXISTS (SELECT 1 FROM note_decks d WHERE d.guid=n.guid AND "
+                     "(d.deck=? OR d.deck LIKE ? ESCAPE char(92)))")
+        args += [deck, _like_escape(deck) + "::%"]
+    if state:
+        if state not in STATES:
+            raise ValueError("Unknown card state.")
+        clause = "EXISTS (SELECT 1 FROM card_states c WHERE c.guid=n.guid AND " + STATES[state]
+        if deck:
+            clause += " AND (c.deck=? OR c.deck LIKE ? ESCAPE char(92))"
+            args += [deck, _like_escape(deck) + "::%"]
+        where.append(clause + ")")
+    for tag in exact_tags:
+        if tag:
+            where.append("EXISTS (SELECT 1 FROM note_tags t WHERE t.guid=n.guid AND t.tag=?)")
+            args.append(tag)
+    groups = [[t] for t in [*parsed.tag_filters, *tags] if t]
+    groups.append([t for t in any_tags if t])
+    for group in groups:
+        if group:
+            likes = " OR ".join(["t.tag LIKE ? ESCAPE char(92)"] * len(group))
+            where.append(f"EXISTS (SELECT 1 FROM note_tags t WHERE t.guid=n.guid AND ({likes}))")
+            args.extend("%" + _like_escape(t) + "%" for t in group)
+    if question_tags is not None:
+        where.append("n.guid IN (SELECT guid FROM note_tags WHERE tag IN (" +
+                     ",".join("?" * len(question_tags)) + "))")
+        args.extend(question_tags)
 
-    # Compile the FTS MATCH string: parsed query terms (implicit AND) plus an
-    # OR group built from any_keywords, the two ANDed together.
     fts = parsed.fts
-    or_parts: list[str] = []
-    for kw in any_keywords:
-        tok = _sanitize_fts_token(kw)
-        if tok:
-            or_parts.append(f"({tok})" if " " in tok else tok)
-    if or_parts:
-        any_clause = "(" + " OR ".join(or_parts) + ")"
-        fts = f"{fts} {any_clause}".strip() if fts else any_clause
-
-    def passes_tags(note_tags: list[str]) -> bool:
-        if not all(t in note_tags for t in exact_tags):
-            return False
-        if sub_tags or any_tags:
-            joined = " ".join(note_tags).lower()
-            if not all(t.lower() in joined for t in sub_tags):
-                return False
-            if any_tags and not any(t.lower() in joined for t in any_tags):
-                return False
-        return True
-
-    def deck_ok(note_decks: list[str]) -> bool:
-        if not deck:
-            return True
-        return any(d == deck or d.startswith(deck + "::") for d in note_decks)
-
-    def keep(g: str, tags_by: dict, decks_by: dict) -> bool:
-        if has_tag_filter and not passes_tags(tags_by.get(g, [])):
-            return False
-        if deck and not deck_ok(decks_by.get(g, [])):
-            return False
-        return True
-
-    # Special case: guid prefix search bypasses FTS entirely.
-    if parsed.guid_prefix and not fts and not need_post:
-        rows = con.execute(
-            "SELECT guid FROM notes WHERE guid LIKE ? LIMIT ?",
-            (parsed.guid_prefix + "%", limit),
-        ).fetchall()
-        guids = [r["guid"] for r in rows]
-        full = _hydrate(con, guids)
-        return [
-            {**full[g], "score": 0.0, "snippet_front": "", "snippet_back": ""}
-            for g in guids
-            if g in full
-        ]
-
-    # No full-text query: list by tag and/or deck.
-    if not fts:
-        if exact_tags and not sub_tags and not any_tags and not deck:
-            # All-exact, no deck: clean INTERSECT.
-            placeholders = ",".join("?" * len(exact_tags))
-            sql = f"""
-                SELECT guid FROM note_tags WHERE tag IN ({placeholders})
-                GROUP BY guid
-                HAVING COUNT(DISTINCT tag) = ?
-                LIMIT ?
-            """
-            rows = con.execute(
-                sql, list(exact_tags) + [len(exact_tags), limit]
-            ).fetchall()
-            guids = [r["guid"] for r in rows]
-            full = _hydrate(con, guids)
-            return [
-                {**full[g], "score": 0.0, "snippet_front": "", "snippet_back": ""}
-                for g in guids if g in full
-            ]
-        if has_tag_filter or deck:
-            # Pull candidate guids by tag (preferred) or by deck, then filter.
-            if has_tag_filter:
-                any_pattern = sub_tags + exact_tags + any_tags
-                placeholders = " OR ".join(["t.tag LIKE ?"] * len(any_pattern))
-                rows = con.execute(
-                    f"SELECT DISTINCT t.guid FROM note_tags t WHERE {placeholders} LIMIT ?",
-                    [f"%{p}%" for p in any_pattern] + [limit * 5],
-                ).fetchall()
-            else:
-                esc = _like_escape(deck)
-                rows = con.execute(
-                    "SELECT DISTINCT guid FROM note_decks "
-                    "WHERE deck = ? OR deck LIKE ? ESCAPE '\\' LIMIT ?",
-                    (deck, esc + "::%", limit * 5),
-                ).fetchall()
-            candidate_guids = [r["guid"] for r in rows]
-            tags_by = _tags_by_guid(con, candidate_guids) if has_tag_filter else {}
-            decks_by = _decks_by_guid(con, candidate_guids) if deck else {}
-            filtered = [g for g in candidate_guids if keep(g, tags_by, decks_by)]
-            filtered = filtered[:limit]
-            full = _hydrate(con, filtered)
-            return [
-                {**full[g], "score": 0.0, "snippet_front": "", "snippet_back": ""}
-                for g in filtered if g in full
-            ]
-        return []
-
-    # FTS path.
-    fts_sql = f"""
-        SELECT guid,
-               {SNIPPET_SQL.format(col=1)} AS snippet_front,
-               {SNIPPET_SQL.format(col=2)} AS snippet_back,
-               bm25(notes_fts) AS score
-        FROM notes_fts
-        WHERE notes_fts MATCH ?
-        ORDER BY bm25(notes_fts)
-        LIMIT ?
-    """
-    # Fetch a wider pool so we can apply tag/deck filters without running short.
-    pool = max(limit * 3, 150) if need_post else limit
-    try:
-        rows = con.execute(fts_sql, (fts, pool)).fetchall()
-    except sqlite3.OperationalError:
-        rows = []
-
-    # OR fallback: if strict AND produces nothing and the query has multiple
-    # terms, retry with OR so partial matches can surface.
-    if not rows and " " in fts and '"' in fts:
-        or_fts = re.sub(r'"\s+"', '" OR "', fts)
-        try:
-            rows = con.execute(fts_sql, (or_fts, pool)).fetchall()
-        except sqlite3.OperationalError:
-            rows = []
-
-    results: list[dict] = []
-    guids_in_order: list[str] = []
-    meta_by_guid: dict[str, sqlite3.Row] = {}
-    for r in rows:
-        guids_in_order.append(r["guid"])
-        meta_by_guid[r["guid"]] = r
-
-    # Apply tag and/or deck filters if any were requested.
-    if need_post and guids_in_order:
-        tags_by = _tags_by_guid(con, guids_in_order) if has_tag_filter else {}
-        decks_by = _decks_by_guid(con, guids_in_order) if deck else {}
-        guids_in_order = [
-            g for g in guids_in_order if keep(g, tags_by, decks_by)
-        ][:limit]
+    parts = [_sanitize_fts_token(str(kw).strip()) for kw in any_keywords if str(kw).strip()]
+    terms = [f"({t})" if " " in t else t for t in parts if t]
+    if terms:
+        group = "(" + " OR ".join(terms) + ")"
+        fts = f"({fts}) AND {group}" if fts else group
+    if not fts and not where:
+        return {"results": [], "total": 0, "broadened": False}
+    fields = "n.guid, n.nid"
+    source = " FROM notes n"
+    if fts:
+        source += " JOIN notes_fts ON notes_fts.guid=n.guid"
+        where.append("notes_fts MATCH ?")
+        args.append(fts)
+        fields += (f", bm25(notes_fts) AS score, {SNIPPET_SQL.format(col=1)} AS snippet_front,"
+                   f" {SNIPPET_SQL.format(col=2)} AS snippet_back")
     else:
-        guids_in_order = guids_in_order[:limit]
+        fields += ", 0.0 AS score, '' AS snippet_front, '' AS snippet_back"
+    base = source + " WHERE " + " AND ".join(where)
+    sql = "SELECT " + fields + base + " ORDER BY score, n.guid LIMIT ? OFFSET ?"
+    def fetch():
+        return con.execute(sql, [*args, limit, offset]).fetchall()
+    rows = fetch()
+    broadened = False
+    if (not rows and fts and not terms and ":(" not in fts
+            and (not offset or not con.execute("SELECT 1" + base + " LIMIT 1", args).fetchone())):
+        relaxed = re.sub(r'"\s+"', '" OR "', fts)
+        if relaxed != fts:
+            args[-1] = relaxed
+            rows = fetch()
+            broadened = bool(rows)
+    notes = _hydrate(con, [r["guid"] for r in rows])
+    out = {"results": [{**notes[r["guid"]], **dict(r)} for r in rows], "broadened": broadened}
+    if count:
+        out["total"] = con.execute("SELECT COUNT(*)" + base, args).fetchone()[0]
+    return out
 
-    if not guids_in_order:
-        return []
 
-    hydrated = _hydrate(con, guids_in_order)
-    for g in guids_in_order:
-        base = hydrated.get(g)
-        if not base:
-            continue
-        m = meta_by_guid[g]
-        results.append({
-            **base,
-            "score": float(m["score"]),
-            "snippet_front": m["snippet_front"],
-            "snippet_back": m["snippet_back"],
-        })
-    return results
+STATES = {
+    "new": "c.type=0", "learning": "c.type=1", "relearning": "c.type=3",
+    "young": "(c.type=2 AND c.interval_days BETWEEN 0 AND 20)",
+    "mature": "(c.type=2 AND c.interval_days>=21)", "suspended": "c.queue=-1",
+    "buried": "c.queue IN (-2,-3)",
+}
+
+
+def add_badges(notes, deck=""):
+    """Annotate desktop results only. One note may have several card states."""
+    if not notes:
+        return
+    try:
+        con = get_conn()
+    except sqlite3.OperationalError as exc:
+        # Already-retrieved Tutor sources are usable without a local badge index.
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CANTOPEN:
+            return
+        raise
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='card_states'").fetchone():
+        return
+    scope = " AND (c.deck=? OR c.deck LIKE ? ESCAPE char(92))" if deck else ""
+    counts = ", ".join(f"SUM({condition}) AS {key}" for key, condition in STATES.items())
+    by_guid = {n["guid"]: n for n in notes if n.get("guid")}
+    ids = list(by_guid)
+    for i in range(0, len(ids), 800):
+        page = ids[i:i+800]
+        params = page + ([deck, _like_escape(deck) + "::%"] if deck else [])
+        for row in con.execute(f"SELECT guid, {counts} FROM card_states c WHERE guid IN ("
+                               + ",".join("?" * len(page)) + ")" + scope + " GROUP BY guid", params):
+            by_guid[row["guid"]]["states"] = {k: row[k] for k in STATES if row[k]}
 
 
 def notes_by_nids(nids: list[int]) -> dict[int, dict]:
-    """Full notes keyed by Anki note id (for previewing a move/suspend)."""
+    """Full notes keyed by Anki note id (for previewing a move)."""
     con = get_conn()
     guid_by_nid: dict[int, str] = {}
     for i in range(0, len(nids), 900):

@@ -1,6 +1,6 @@
 # GitHub Pages website
 
-The public site is **https://ajy25.github.io/anki-agent/**. It keeps a simple demo-and-download layout, with release status, a short feature list, expandable search guidance, and a combined pricing table for both AI services. The demo is labeled as version 1.3.1.
+The public site is **https://ajy25.github.io/anki-agent/**. It keeps the Mac download and the separate MCP installation path visible above the demo. It includes version-specific search guidance, privacy details and a dated price comparison. The demo is labeled as version 1.3.1.
 
 ## Edit the site
 
@@ -29,6 +29,6 @@ The **Website** workflow builds and deploys changes to `site/`, `VERSION`, or it
 
 GitHub Pages must use **GitHub Actions** as its publishing source. The workflow uploads only `build/site`; app code, credentials, Anki data, and local installers are not part of the site. Pages deployment uses GitHub's temporary deployment token, without a personal token or custom domain.
 
-The builder reads GitHub's release metadata during deployment. It selects the newest published release with a matching Apple silicon DMG, including public pre-releases and excluding drafts. Before a public installer exists, the button links to the Releases page. Once an installer is published, it links directly to that asset. The release status, download version, and setup text follow the published installer metadata. Rebuild the site after publishing a new release to refresh them. No GitHub API request or token is needed in a visitor's browser.
+The builder reads GitHub's release metadata during deployment. It selects the newest published release with a matching Apple silicon DMG, including public pre-releases and excluding drafts. The tag, asset filename and URL must agree. Incomplete uploads are skipped. Before a public installer exists, the button links to the Releases page. Once an installer is published, it links directly to that asset. The release status, download version, and setup text follow the published installer metadata. Rebuild the site after publishing a new release to refresh them. No GitHub API request or token is needed in a visitor's browser.
 
 Website checks also run in CI for pull requests and pushes to `main`. They verify internal anchors, relative asset paths, demo media, and release selection. The site needs no client-side JavaScript; the demo uses the browser's standard video controls. The page uses relative paths so it works under GitHub Pages' `/anki-agent/` project path.

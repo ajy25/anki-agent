@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 import test_move_to_deck as move_tests
-import test_suspend as suspend_tests
 from ankiagent import anki_connect as anki, ingest, organize
 
 
@@ -35,9 +34,6 @@ class OrganizeSafetyTests(unittest.TestCase):
         self.addCleanup(p.stop)
         return fake
 
-    def spec(self, action="suspend"):
-        return organize.clean_card_spec({"action": action, "deck": suspend_tests.GI, "exclude_nids": [1]})
-
     def move(self, nids=None, target="GI"):
         nids = nids or [1]
         preview = organize.preview_move(nids, target)
@@ -47,11 +43,9 @@ class OrganizeSafetyTests(unittest.TestCase):
         fake = self.connect(move_tests.FakeAnki())
         # Same profile basename under a different Anki data folder must fail.
         fake.media_path = str(self.root / "Other Anki folder" / "User 1" / "collection.media")
-        for url, body in (("/api/move/preview", {"nids": [1], "target": "GI"}),
-                          ("/api/cards/preview", self.spec())):
-            response = self.client.post(url, json=body)
-            self.assertEqual(response.status_code, 503)
-            self.assertIn("different profile", response.get_json()["error"])
+        response = self.client.post("/api/move/preview", json={"nids": [1], "target": "GI"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("different profile", response.get_json()["error"])
         for url in ("/api/anki/status", "/api/anki/decks"):
             self.assertEqual(self.client.get(url).status_code, 503)
         self.assertTrue(set(fake.calls) <= {"version", "getMediaDirPath"})
@@ -86,20 +80,14 @@ class OrganizeSafetyTests(unittest.TestCase):
         with self.assertRaises(anki.AnkiConnectError):
             organize.preview_move([1], "GI")
 
-    def test_profile_switch_between_preview_and_apply_blocks_both_actions(self):
-        for kind in ("move", "suspend"):
-            with self.subTest(kind=kind):
-                fake = move_tests.FakeAnki() if kind == "move" else suspend_tests.FakeAnki()
-                with patch.object(anki, "invoke", side_effect=fake.invoke):
-                    body = {"nids": [1], "target": "GI"} if kind == "move" else self.spec()
-                    preview_url = "/api/move/preview" if kind == "move" else "/api/cards/preview"
-                    apply_url = "/api/move" if kind == "move" else "/api/cards/apply"
-                    body["preview_id"] = self.client.post(preview_url, json=body).get_json()["preview_id"]
-                    fake.media_path = str(self.root / "Other" / "collection.media")
-                    response = self.client.post(apply_url, json=body)
-                    self.assertEqual(response.status_code, 503)
-                    self.assertNotIn("changeDeck", fake.calls)
-                    self.assertNotIn("suspend", fake.calls)
+    def test_profile_switch_between_preview_and_apply_blocks_move(self):
+        fake = self.connect(move_tests.FakeAnki())
+        body = {"nids": [1], "target": "GI"}
+        body["preview_id"] = self.client.post("/api/move/preview", json=body).get_json()["preview_id"]
+        fake.media_path = str(self.root / "Other" / "collection.media")
+        response = self.client.post("/api/move", json=body)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("changeDeck", fake.calls)
 
     def test_setup_switch_invalidates_preview_even_when_anki_matches_new_setup(self):
         fake = self.connect(move_tests.FakeAnki())
@@ -140,13 +128,6 @@ class OrganizeSafetyTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/move", json=body).status_code, 409)
         self.assertEqual(fake.calls.count("changeDeck"), 1)
 
-    def test_card_route_requires_preview(self):
-        fake = self.connect(suspend_tests.FakeAnki())
-        response = self.client.post("/api/cards/apply", json=self.spec())
-        self.assertEqual(response.status_code, 409)
-        self.assertTrue(response.get_json()["preview_required"])
-        self.assertNotIn("suspend", fake.calls)
-
     def test_expired_and_modified_previews_cannot_be_applied(self):
         fake = self.connect(move_tests.FakeAnki())
         for mutation in ("expired", "target", "notes"):
@@ -174,32 +155,6 @@ class OrganizeSafetyTests(unittest.TestCase):
                         organize.move_notes([1], "GI", preview_id=preview["preview_id"])
                     self.assertNotIn("changeDeck", fake.calls)
 
-    def test_added_or_replaced_cards_require_new_suspend_preview(self):
-        for same_count in (False, True):
-            with self.subTest(same_count=same_count):
-                fake = suspend_tests.FakeAnki()
-                with patch.object(anki, "invoke", side_effect=fake.invoke):
-                    spec = self.spec()
-                    preview = organize.preview_card_action(spec)
-                    if same_count:
-                        del fake.cards[201]
-                    fake.cards[501] = [5, suspend_tests.GI, False]
-                    with self.assertRaises(organize.StalePreview):
-                        organize.apply_card_action(spec, preview_id=preview["preview_id"])
-                    self.assertFalse(fake.cards[501][2])
-                    self.assertNotIn("suspend", fake.calls)
-
-    def test_card_action_token_cannot_change_action_or_exceptions(self):
-        fake = self.connect(suspend_tests.FakeAnki())
-        for field, value in (("action", "unsuspend"), ("exclude_nids", [])):
-            spec = self.spec()
-            preview = organize.preview_card_action(spec)
-            spec[field] = value
-            with self.assertRaises(organize.StalePreview):
-                organize.apply_card_action(spec, preview_id=preview["preview_id"])
-        self.assertNotIn("suspend", fake.calls)
-        self.assertNotIn("unsuspend", fake.calls)
-
     def test_lost_move_response_preserves_originals_and_allows_undo(self):
         fake = self.connect(move_tests.FakeAnki())
         original = dict(fake.cards)
@@ -223,29 +178,6 @@ class OrganizeSafetyTests(unittest.TestCase):
         organize.undo_move(entry["id"])
         self.assertEqual(fake.cards, original)
 
-    def test_partial_suspend_or_unsuspend_is_recoverable(self):
-        for action in ("suspend", "unsuspend"):
-            with self.subTest(action=action):
-                fake = suspend_tests.FakeAnki()
-                for card in fake.cards.values():
-                    card[2] = action == "unsuspend"
-                original = {c: list(v) for c, v in fake.cards.items()}
-                with patch.object(anki, "invoke", side_effect=fake.invoke):
-                    spec = organize.clean_card_spec({"action": action, "deck": suspend_tests.GI})
-                    preview = organize.preview_card_action(spec)
-                    def partial(action_name, **params):
-                        if action_name == action:
-                            fake.invoke(action_name, cards=params["cards"][:1])
-                            raise TimeoutError("partial write")
-                        return fake.invoke(action_name, **params)
-                    with patch.object(anki, "invoke", side_effect=partial):
-                        with self.assertRaises(organize.ChangeUncertain):
-                            organize.apply_card_action(spec, preview_id=preview["preview_id"])
-                    entry = organize._read_history()[-1]
-                    self.assertEqual(entry["status"], "uncertain")
-                    organize.undo_move(entry["id"])
-                    self.assertEqual(fake.cards, original)
-
     def test_failed_completion_log_update_keeps_pending_recovery_record(self):
         fake = self.connect(move_tests.FakeAnki())
         with patch.object(organize, "_update_entry", side_effect=OSError("disk full")):
@@ -256,30 +188,6 @@ class OrganizeSafetyTests(unittest.TestCase):
         self.assertEqual(fake.deck_of(11), "GI")
         organize.undo_move(entry["id"])
         self.assertEqual(fake.deck_of(11), "Study Deck::B&B")
-
-    def test_unsuspend_null_response_is_verified_against_actual_state(self):
-        fake = self.connect(suspend_tests.FakeAnki())
-        def null_response(action, **params):
-            result = fake.invoke(action, **params)
-            return None if action == "unsuspend" else result
-        with patch.object(anki, "invoke", side_effect=null_response):
-            spec = self.spec("unsuspend")
-            preview = organize.preview_card_action(spec)
-            result = organize.apply_card_action(spec, preview_id=preview["preview_id"])
-        self.assertEqual(result["changed"], 1)
-        self.assertFalse(fake.cards[301][2])
-        self.assertEqual(organize._read_history()[-1]["status"], "done")
-
-    def test_unsuccessful_card_state_verification_preserves_recovery(self):
-        fake = self.connect(suspend_tests.FakeAnki())
-        spec = self.spec()
-        preview = organize.preview_card_action(spec)
-        def no_change(action, **params):
-            return False if action == "suspend" else fake.invoke(action, **params)
-        with patch.object(anki, "invoke", side_effect=no_change):
-            with self.assertRaises(organize.ChangeUncertain):
-                organize.apply_card_action(spec, preview_id=preview["preview_id"])
-        self.assertEqual(organize._read_history()[-1]["status"], "uncertain")
 
     def test_failed_undo_keeps_record_for_safe_retry(self):
         fake = self.connect(move_tests.FakeAnki())

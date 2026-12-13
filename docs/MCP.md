@@ -1,148 +1,228 @@
-# Use AnkiAgent from an MCP assistant
+# Use AnkiAgent from your assistant
 
-AnkiAgent's MCP server lets the assistant in your conversation search your own
-collection, inspect notes, and find cards linked to UWorld questions. The
-assistant interprets your question and decides which notes are useful. The
-server makes no generative-model calls and needs no Groq or OpenRouter key.
+Ask about your own notes, find cards for a block of numeric IDs, or check
+how many cards are mature. The default connection is read-only. You can
+[preview tag-based deck moves](#organize-cards-by-tag) and opt into editing. It works with Anki closed, without AnkiConnect, a model API key, or the
+Anki Agent desktop app. Your assistant receives the text and images it requests.
 
-Search results are **notes**. A cloze note may generate several individual cards;
-card state comes from the same indexed snapshot as the notes. Anki can be closed;
-no add-on is required. Every tool reads local files. No tool opens Anki, edits the
-collection, or changes scheduling.
+**Upgrading to 1.5.0** — Restart the MCP client or start a new session. ID tools now use an exact `tag_prefix` from your collection in place of `exam` and `bank`. For example, a tag `Practice::SetA::123` matches `{"question_ids":["123"], "tag_prefix":"Practice::SetA"}`. Use `browse_tags(id_branches=true)` to find the available paths without listing individual IDs. The server ships without question content, decks or mapping tables. Only share content with a client or model when you have permission to do so.
 
-## Install the optional runtime
+## Quick start
 
-You need Git, Python 3.12 or newer, a local Anki collection, and an assistant
-that supports local MCP servers. Install the source runtime separately from the
-desktop app. Anki and the AnkiAgent desktop window can both remain closed.
+Sync your profile in Anki on this computer at least once. You need a local MCP
+client and Python 3.12 or newer. If you already have [uv](https://docs.astral.sh/uv/),
+the installer can use it to get Python 3.12 when you start from Python 3.9+.
+The first install needs internet access for dependencies.
 
-For a new installation:
+**1. Get the code.** Skip this step if your terminal is already in the project
+folder. Keep this folder in place after installation.
 
 ```sh
 git clone https://github.com/ajy25/anki-agent.git
 cd anki-agent
-python3.12 -m venv .venv-mcp
-.venv-mcp/bin/python -m pip install -r requirements-mcp.txt
 ```
 
-If you already cloned the repository, start from its root and skip `git clone`
-and `cd`. If your Python executable has a different name, substitute it after
-checking that its version is at least 3.12 with `--version`.
+You can also [download the source ZIP](https://github.com/ajy25/anki-agent/archive/refs/heads/main.zip),
+extract it, and open a terminal in the extracted folder.
 
-Verify the installation and create the index. On macOS, replace `User 1` with
-your Anki profile name:
+**2. Choose one install command.** On Windows, substitute `py -3` for `python3`.
+
+| Your client | Run | What happens |
+| --- | --- | --- |
+| [Codex CLI](https://developers.openai.com/codex/mcp/) | `python3 install_mcp.py --codex` | Registers the verified server as `ankiagent` using the local CLI. Existing entries with different settings are preserved. |
+| Another local MCP client | `python3 install_mcp.py` | Prints JSON containing the absolute paths for this computer. Merge the `ankiagent` entry into the client's `mcpServers` object. If the client uses a form, select STDIO and copy `command` and each argument separately. |
+
+Setup creates an isolated `.venv-mcp` in the project folder, installs the MCP
+dependencies, and launches the actual server to verify tool discovery and index
+your collection. The first index can take a while. **Look for “Verified 15 tools” (18 with editing)
+and check the note count and deck scope.** Keep the generated JSON private
+because it contains local paths. The client starts the server on demand, so you
+can close Terminal.
+
+**3. Reconnect the client or start a new Codex session.** Try these requests.
+
+> Show my Anki collection status. Which deck is indexed, and is the snapshot current?
+
+> How many mature cards do I have, excluding suspended cards?
+
+> Find notes for these IDs under my Practice::SetA tag. Give me one search to paste into Anki's
+> Browse window and flag any IDs without matches.
+
+Local registration requires a client that can launch a process on this computer.
+ChatGPT on the web does not load your local Codex settings.
+
+## Choose a profile or deck
+
+Setup uses your existing Anki Agent selection when available. Otherwise it
+looks for a single [local Anki profile](https://docs.ankiweb.net/files.html).
+With several profiles and no saved selection, setup lists the names and asks
+you to select one. Use the exact name displayed in Anki. For example, to index
+the entire “User 1” profile in Codex, run
 
 ```sh
-.venv-mcp/bin/python run_mcp.py --status \
-  --collection "$HOME/Library/Application Support/Anki2/User 1/collection.anki2"
+python3 install_mcp.py --codex --profile "User 1" --deck ""
 ```
 
-On other platforms, use the absolute path to your profile's `collection.anki2`.
-Use the collection file that Anki maintains on disk; import `.apkg` files into
-Anki before using them here. To restrict indexing to a deck and its subdecks,
-append `--deck "My Deck"`. With saved desktop settings, you can omit
-`--collection` to reuse the selected collection and deck. The status response
-should show `schema_current: true` and the expected note count and deck scope.
+To restrict access to one deck and its subdecks, replace `--deck ""` with
+`--deck "My Deck"`. To generate JSON for another client, omit `--codex`.
 
-This runtime is independent of the desktop GUI and its model-provider packages.
-The adapter pins the supported MCP Python SDK 1.x API; upgrading to SDK 2.x
-requires an adapter migration.
+For a custom Anki data folder, use the file path instead of the profile name.
+A macOS example follows.
 
-The server reads your collection/deck selection from AnkiAgent Setup. Explicit
-`--collection` and `--deck` arguments override saved settings. `DECK_PATH` and
-`DECK_NAME` environment variables also take precedence over saved settings. A
-repository `.env` supplies a fallback. An empty `--deck ""` indexes the whole
-collection. Supported TSV exports also work, but cannot supply numeric note IDs
-or scheduling data.
+```sh
+python3 install_mcp.py --collection "$HOME/Library/Application Support/Anki2/User 1/collection.anki2"
+```
 
-The initial launch builds a separate MCP search cache. On later launches,
-changes to the source, WAL, schema, collection, or deck trigger a rebuild. The
-collection is read through SQLite's backup API; rebuilding writes only a search
-cache and publishes it after the build succeeds.
+The installer saves the resolved profile, deck and cache paths in the client
+command. Changing the desktop app's settings later won't switch the MCP's
+profile. When choosing a source, explicit flags take priority over `DECK_PATH`
+and `DECK_NAME`, saved settings, and a project `.env`. Deck settings saved for
+a different collection are ignored. Import any `.apkg` into Anki first.
+Supported 19-field TSV exports allow text search but lack native note IDs,
+deck membership and card statistics.
 
-After syncing or editing Anki while the server is running, check
-`collection_status` and restart with `--rebuild`. Tools report cached data until
-restart. An existing compatible cache can be searched when its source is
-unavailable; status reports that limitation. Card state remains available from
-that cache, with its snapshot timestamp. It does not update during a study session
-until you rebuild. Card-state results include only cards in the indexed deck scope.
+## Organize cards by tag
 
-## Connect a local MCP client
+Start in the default read-only mode. For example, ask
 
-Use your client's local MCP server configuration. Replace all three absolute
-paths with your Python executable, this checkout's launcher, and your collection:
+> Preview splitting my Study deck into Renal and Neuro using the corresponding
+> First Aid tags. Protect Study::Keep, skip suspended cards and show me any
+> overlaps. Give me a browser search for the first 25 proposed moves.
+
+The assistant can use `browse_tags` and `browse_decks` to find the actual names
+in your profile. Here is an example request to `preview_deck_moves`. Replace
+the names with paths from your own collection.
 
 ```json
 {
-  "mcpServers": {
-    "AnkiAgent": {
-      "command": "/absolute/path/AnkiAgent/.venv-mcp/bin/python",
-      "args": [
-        "/absolute/path/AnkiAgent/run_mcp.py",
-        "--collection", "/absolute/path/to/Anki2/User 1/collection.anki2",
-        "--deck", ""
-      ]
-    }
-  }
+  "source_deck": "Study",
+  "rules": [
+    {"tag_prefix": "Topics::Renal", "destination": "Study::Systems::Renal"},
+    {"tag_prefix": "Topics::Neuro", "destination": "Study::Systems::Neuro"}
+  ],
+  "exclude_decks": ["Study::Keep"],
+  "exclude_tag_prefixes": ["Protected"],
+  "create_missing_decks": true
 }
 ```
 
-The absolute script path works regardless of the client's working directory.
-The empty deck argument selects the whole collection; replace it to index a
-specific deck subtree. Use the same scope you verified with `--status`.
-Save the configuration and reconnect or restart the client so it discovers the
-eight tools. Test with “Show my Anki collection status” and “How many mature
-cards do I have, excluding suspended cards?”
-STDIO is the default; the client starts and stops the process. Only MCP messages
-go to stdout. Startup diagnostics go to stderr.
+- The source includes its subdecks. An empty source selects the entire indexed
+  scope. All destinations must stay in that scope.
+- A prefix matches the tag itself and its descendants, ignoring case.
+  `Topics::Renal` matches `Topics::Renal::Drugs` but skips `Topics::RenalOther`.
+  Add `"require_prefixes": ["HighYield"]` to a rule for an additional required tag.
+- Tags select notes. The organizer checks each card separately, leaving siblings
+  outside the source alone. Filtered cards are always skipped. Suspended cards
+  are skipped unless you request `include_suspended=true`.
+- A card matching two different destinations stays put. Multiple matches to
+  the same destination count once. Only destinations with actual moves can
+  create new decks. Check the destination deck presets for future reviews.
 
-Clients that require local HTTP can use:
+### Enable actual moves
 
-```sh
-.venv-mcp/bin/python run_mcp.py --transport streamable-http --port 8766
-```
+Editing is optional and local STDIO only. The installer looks for the Anki
+launcher’s Python on macOS. Elsewhere, supply `--anki-python` with the path to
+a Python executable containing the native `anki` package compatible with your
+desktop version. No AnkiConnect or additional Anki add-on is used.
 
-The endpoint is `http://127.0.0.1:8766/mcp`. It binds only to loopback and has
-the SDK's local Host/Origin checks. This is a local endpoint without remote
-authentication; do not publish or tunnel it without adding authentication.
-Connecting through ChatGPT Desktop depends on the local MCP/plugin setup
-available in your account. Starting the server does not register it in ChatGPT
-automatically. Web/mobile access is a separate deployment task.
-
-## Update and troubleshoot
-
-From the checkout root, update the source and dependencies, then restart the MCP
-client process. `git pull --ff-only` stops if your checkout has diverged:
+For a new Codex setup, run the following command from the project folder.
 
 ```sh
-git pull --ff-only
-.venv-mcp/bin/python -m pip install -r requirements-mcp.txt
+python3 install_mcp.py --codex --enable-edits --profile "User 1" --deck ""
 ```
 
-To refresh the snapshot after studying or syncing, stop the MCP process and run
-the same `--status --collection ... --deck ...` command with `--rebuild`, then
-reconnect. Preserve your chosen collection/deck arguments when rebuilding.
+If you already registered this checkout in Codex, add `--replace-codex` to
+replace that entry after verification. Preserve the desired profile, deck and
+any custom `--cache-dir`. Replacement resets custom client settings for that
+entry. To return to read-only mode, repeat with `--replace-codex` and omit
+`--enable-edits` and `--anki-python`. For JSON clients omit both Codex flags.
+Reconnect and check that `collection_status` reports the intended scope and
+`collection_writes` setting.
 
-| Symptom | Check |
+1. Finish syncing and **quit Anki before the final preview**. Leave it closed
+   through verification. Review the proposed destinations, new decks, counts,
+   exclusions and sample cards. You can page through every proposed move.
+2. Approve that specific plan in chat. The assistant submits the single-use
+   preview ID, approved card count and confirmation. The preview expires after
+   ten minutes, a restart, or a collection change. Keep client approval prompts
+   enabled for `apply_deck_moves`. The confirmation argument comes from the
+   client and cannot independently prove human consent.
+3. AnkiAgent uses Anki's [native collection API](https://docs.ankiweb.net/addons/the-anki-module)
+   in a separate process. It checks the cards, creates a private full-collection
+   `.colpkg` backup without media, moves and verifies cards, and refreshes the
+   index. A backup includes decks outside the selected scope. Keep it private.
+4. To undo, ask to preview reversing a batch from `deck_change_history` and approve
+   that preview. Undo checks current placement, moves the same cards back and
+   keeps newly created empty decks. It does not rewind subsequent reviews.
+
+Backups and records stay under `deck-changes` in the selected MCP cache directory
+until removed. Each batch consumes disk space. If a write times out or reports
+a pending, in-progress or uncertain result, inspect the history, backup and card
+locations before attempting another change. A failed batch attempts rollback.
+Only verified successful batches support automatic undo.
+
+## Refresh, update or remove
+
+**After studying or syncing**, ask “Refresh my Anki snapshot and tell me how
+many cards are mature now.” The assistant can call `collection_status` with
+`refresh=true`. This checks the source and updates the local cache if needed
+without restarting. The server also checks on the first tool call of a new
+session. Notes, card state and statistics share a snapshot. If the source goes
+offline, the server can still read a matching cache and report its timestamp.
+
+**To update**, run `git pull --ff-only` in the checkout, repeat the installation
+command with your original options and reconnect. For a ZIP install, use the
+updated source in the same location. To inspect a Codex registration, run
+`codex mcp get ankiagent`. To disconnect it, run `codex mcp remove ankiagent`.
+If you want to switch profiles, remove the old registration first and rerun
+setup with the new selection. Other clients can replace just their `ankiagent`
+entry. Removing a registration leaves your local search cache in place.
+
+## Troubleshooting
+
+| Symptom | What to do |
 | --- | --- |
-| `python3.12` is not found | Install Python 3.12 or newer, or use the name/path of an existing compatible interpreter. |
-| `No module named mcp` or `dotenv` | Install `requirements-mcp.txt` using the same Python executable configured in your MCP client. |
-| No collection is configured | Supply `--collection` in the client configuration, or choose one in AnkiAgent Setup. |
-| Collection file is missing | Check the profile name and use an absolute path to `collection.anki2`. Quote paths containing spaces in your terminal. |
-| Deck is missing or counts differ | Match Anki's exact deck name, including `::` for subdecks; check the indexed scope. |
-| Source has changed | Rebuild and reconnect to update notes, card state, and statistics together. |
-| Card statistics are unavailable | Use a collection file rather than a TSV export, which lacks scheduling data. |
-| Tools do not appear | Check the client's server log, absolute launcher/interpreter paths, and local MCP support. Saving a JSON file alone does not register it automatically. |
+| Python is missing or too old | Install [Python 3.12+](https://www.python.org/downloads/) or use `uv run --no-project --python 3.12 install_mcp.py --codex` if you have uv. |
+| No profile found | Open Anki, sync, and retry. For a custom location pass `--collection` and quote the path. |
+| Wrong deck or unexpected count | Check the reported scope. Select the profile explicitly and use `--deck ""` for all decks. One note can generate several cards. |
+| Codex CLI missing | Run setup without `--codex` to get the local command and arguments for another client. |
+| Server already exists | Inspect the previous entry before replacing it. Repeating setup with identical options is safe. |
+| No tools appear | Reconnect after setup. Check the client log and ensure the project folder hasn't moved. Rerun setup if needed. |
+| Cards are stale | Sync desktop Anki, then ask for a snapshot refresh. Check `source_available`, `source_changed` and `snapshot_at`. |
+| Statistics unavailable | Choose a native `collection.anki2` with scheduling data. |
+
+## Advanced usage
+
+To prepare the index manually or diagnose a client launch, run the generated
+command with the same arguments and append `--status`. Add `--rebuild` to
+force a fresh index. When using a custom `--cache-dir`, give each profile and
+deck scope a separate directory. Indexes contain private study data. The
+default installer puts them under the Anki Agent data directory in `mcp-cache`.
+
+For clients that require local HTTP, run the generated command with
+`--transport streamable-http --port 8766` and keep that process running. Use
+`http://127.0.0.1:8766/mcp`. The server binds only to loopback, checks Host and
+Origin, and has no remote authentication. Do not publish or tunnel it.
 
 ## Available tools
 
 | Tool | Behavior |
 | --- | --- |
-| `collection_status` | Note count, deck scope, source availability/freshness, and limitations. |
+| `browse_decks` | Browse child decks or search by name. Counts include descendant cards, direct cards and suspended cards. |
+| `review_history` | Daily answers, recorded minutes and review pass rates by current deck and tag prefixes, for 1–366 days. |
+| `preview_deck_moves` | Build tag-based rules and report counts, exclusions, conflicts and examples. |
+| `inspect_deck_moves` | Page through proposed cards and obtain a `cid:` search for the current page. |
+| `apply_deck_moves` | Editing mode only. Apply a confirmed move or reversal from an unexpired preview. |
+| `deck_change_history` | Editing mode only. List batches, status and local backup directories. |
+| `preview_undo_deck_moves` | Editing mode only. Preview restoring the original card locations. |
+| `collection_status` | Note count, deck scope, source availability/freshness, and limitations. Set `refresh=true` to refresh a changed snapshot. |
 | `collection_stats` | Individual-card counts for mature, young, new, learning and relearning cards, plus availability and stored repetition/lapse counters. Filter by deck subtree and/or whole-level tag prefixes. Includes suspended and buried cards by default; use `include_suspended=false` or `include_buried=false` to exclude them. |
-| `lookup_question_ids` | Up to 100 numeric-string UWorld IDs, with explicit `exam` (`step1`, `step2`, `step3`) and `bank` (`step`, `comlex`). Per-question matches, exact tag provenance, unresolved IDs, counts, and pagination. UWSA tags are excluded. |
+| `lookup_question_ids` | Use up to 100 numeric strings and a `tag_prefix` such as `Practice::SetA` to match immediate child tags. Use `summary_only=true` for per-ID counts and a deduplicated Anki search without note text. |
+| `question_block_stats` | Same IDs and parent tag. Counts distinct notes, cards, new, mature and suspended cards for each ID and the full block. |
+| `study_gaps` | Give a parent `tag_prefix` to rank child topics by mature-card share. Default minimum is 5 cards. Topics can overlap. |
+| `find_leech_cards` | Finds individual cards with at least 8 recorded lapses by default. Adjust `min_lapses` as needed. Independent of Anki’s leech tag. |
 | `search_notes` | Up to 8 independent short queries. Searches front, back, supplementary fields, and tags; supports deck-subtree and exact-tag filters. |
-| `browse_tags` | Find actual full tag paths by `contains`, or immediate child branches by `prefix` (empty string for roots). Optional deck filter. |
+| `browse_tags` | Find actual full tag paths by `contains`, or immediate child branches by `prefix` (empty string for roots). Use `id_branches=true` for numeric tag parents and the number of numeric tags under each. Optional deck filter. |
 | `get_notes` | Full text and named fields for up to 20 note GUIDs, full tags, and image filenames. `include_html=true` retains original cloze numbers. |
 | `get_note_image` | One note-referenced local PNG/JPEG/GIF/WebP, at most 5 MiB. No remote fetching, OCR, arbitrary file access, or SVG rendering. |
 | `get_card_states` | Snapshot card IDs, ordinals, queues, and new/suspended/review state for up to 100 note GUIDs. Reports snapshot time and deck scope; unavailable for TSV sources. |
@@ -159,14 +239,19 @@ individual card's deck. Multiple `tag_prefixes` are ORed and deduplicated.
 The result reports the scope, snapshot time, definitions, and unknown intervals.
 Interval maturity is separate from FSRS stability or estimated recall.
 
-For example, ask: “How many mature renal cards do I have, excluding suspended
+For example, ask “How many mature renal cards do I have, excluding suspended
 cards?” The assistant can discover your renal tag and call `collection_stats`
 with that prefix and `include_suspended=false`.
 
-Stored repetition/lapse counters describe existing selected cards. They cannot
-answer “how many reviews did I do today?” Daily reviews, streaks, retention,
-study time, and historical maturity changes require review-log indexing, which
-is not included in this version.
+For “How many reviews did I do today?”, use `review_history(days=1)`. It reads
+the local review log on demand. Days start at local midnight, which may differ
+from Anki's rollover time. Answers include learning, relearning, review and
+filtered study. The review pass rate counts Hard, Good and Easy on review rows
+only. Recorded answer time omits breaks. Filters use current decks and tags
+and exclude deleted cards. Historical maturity and future due dates are outside
+this report. Deck browsing, review history and move previews require the
+original collection file. Cached note search and card statistics still work
+offline.
 
 Search uses AND between keywords and quoted phrases. It never silently
 broadens an empty query to OR. Use separate queries for synonyms or alternative
@@ -174,17 +259,17 @@ concepts. Field prefixes include `front:`, `back:`, and `extras:`. `tag:` is a
 substring filter; `exact_tags` accepts complete paths discovered by browsing.
 This is AnkiAgent's search syntax, not the full native Anki query language.
 
-Both search and QID lookup return `total` and `next_offset`; pass that offset to
+Search and detailed QID lookup return `total` and `next_offset`; pass that offset to
 continue the same request. Limits apply independently to each query/question.
 Results retain local note IDs, GUIDs, and `nid:` queries. BM25 scores are ranking
 signals, not confidence or medical relevance probabilities.
 
 ## Example conversation
 
-> Find relevant notes for these UWorld Step 1 IDs: 123, 456, 789. Show the exact
+> Find relevant notes for these IDs under my Practice::SetA tag: 123, 456, 789. Show the exact
 > tagged matches and tell me which IDs are unresolved.
 
-> Here's the question, answer explanation, and why I missed it. Find a focused
+> Here is my own summary of a concept I missed. Find a focused
 > set of notes teaching that distinction. Explain why each belongs and show
 > additional useful notes beyond the QID tags.
 
@@ -201,9 +286,11 @@ receives the note text/images returned by its tool calls.
 ## Verify changes
 
 ```sh
-.venv-mcp/bin/python -m unittest discover -s tests -p test_mcp.py -v
+.venv-mcp/bin/python -m unittest discover -s tests -p 'test_mcp*.py' -v
 ```
 
-These checks cover exact QID matching, bank/exam separation, supplementary text,
+These checks cover exact QID matching, isolation between tag branches, supplementary text,
 pagination, offline snapshot card states, image containment, failed-build recovery,
 coherent WAL snapshots, real SDK tool discovery/calls, and a real STDIO subprocess.
+
+Native tests create disposable collections. Set `ANKI_TEST_PYTHON` to the Anki Python executable to require these tests on machines without automatic detection.

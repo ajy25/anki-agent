@@ -7,8 +7,6 @@ Agentic chat (multi-turn, tool-using loop):
   follow-up questions have context. Each unique card it observes gets a
   stable `[N]` reference so the final answer can cite it.
 
-Plain tutor chat (multi-turn, no tools, no deck access).
-
 Provider and model are configured in .env (see llm_client.py).
 """
 
@@ -490,9 +488,6 @@ class AgentSession:
         self.sources: list[dict] = []            # ordered by first-seen
         self.guid_to_ref: dict[str, int] = {}
         self.trace: list[dict] = []
-        # Card moves prepared by `propose_move`; shown to the student as
-        # "Review & move" buttons. Nothing is moved without their confirm.
-        self.proposals: list[dict] = []
         self._on_event = None
         self._cancelled = None
 
@@ -567,276 +562,12 @@ class AgentSession:
             "tags": tops,
         }
 
-    def _tool_propose_move(self, args: dict) -> dict:
-        from . import anki_connect, organize
-
-        selection = str(args.get("selection") or "").strip()
-        if not selection:
-            return {"error": "missing_selection"}
-        if not str(args.get("target_deck") or "").strip():
-            return {"error": "missing_target_deck",
-                    "message": "Ask the student which deck the cards should go to."}
-        try:
-            anki_connect.check()
-            existing = anki_connect.deck_names()
-        except anki_connect.AnkiConnectError as e:
-            return {"error": "anki_unavailable", "message": str(e)}
-        try:
-            resolved = organize.resolve_target(args.get("target_deck"), existing, self.question)
-        except ValueError as e:
-            return {"error": "invalid_deck_name", "message": str(e)}
-
-        results, plan = self._select_cards(selection, deck=self.deck)
-        nids = sorted({int(r["nid"]) for r in results if r.get("nid")})
-        out = {
-            "selection": selection,
-            "notes_matched": len(nids),
-            "target_deck": resolved["target"],
-            "target_exists": resolved["exists"],
-            "suggestions": resolved["suggestions"],
-            "search_used": plan.get("explanation") or {
-                k: v for k, v in plan.items() if v and k != "explanation"},
-            "sample": [_candidate_summary(r, max_len=160) for r in results[:5]],
-        }
-        if not nids:
-            out["note"] = "No cards matched, so there is nothing to move."
-            return out
-        proposal = {
-            "id": len(self.proposals) + 1,
-            "action": "move",
-            "selection": selection,
-            "target": resolved["target"],
-            "target_exists": resolved["exists"],
-            "suggestions": resolved["suggestions"],
-            "count": len(nids),
-            "nids": nids,
-        }
-        self.proposals.append(proposal)
-        out["note"] = ("Nothing has moved yet. The student reviews a preview and "
-                       "confirms with the 'Review & move' button under your reply.")
-        out["reply_instructions"] = (
-            "Do not call more tools. Reply in 1-3 short sentences and nothing else: "
-            f"say {len(nids):,} notes matched '{selection}', that they will go to "
-            f"'{resolved['target']}'"
-            + ("" if resolved["exists"] else " (a new deck will be created)")
-            + ", and that they can click 'Review & move' below to preview and confirm"
-            + (f"; mention these existing decks in case they meant one: {resolved['suggestions']}"
-               if resolved["suggestions"] else "")
-            + ". Do not explain medical content, do not describe the cards, no citations."
-        )
-        return out
-
-    def _find_nids(self, description: str, context_deck: str = "") -> tuple[list[int], dict[int, dict], bool]:
-        """Collection-wide card finder (the deck limit is applied in Anki, which
-        is authoritative even if this app's index is out of date). Returns
-        (nids, notes by nid, whether a tag subtree matched directly).
-        `context_deck` only disambiguates which tag subtree is meant."""
-        results, plan = self._select_cards(description, deck="", context_deck=context_deck)
-        by_nid = {int(r["nid"]): r for r in results if r.get("nid")}
-        return sorted(by_nid), by_nid, bool(plan.get("tag_subtrees"))
-
-    def _select_cards(self, selection: str, *, deck: str, context_deck: str = "") -> tuple[list[dict], dict]:
-        """Every card matching a plain-English selection, as (results, plan).
-
-        A selection that names a resource and maps to a single tag subtree
-        ("Boards and Beyond GI anatomy") is answered straight from the tag
-        tree, with no model calls. Anything else goes to the AI card finder.
-        """
-        from . import organize
-
-        direct = direct_tag_selection(selection, deck=deck, context_deck=context_deck)
-        if direct is not None:
-            results, tags = direct
-            if self._on_event:
-                self._on_event({"event": "tool", "step": {"type": "tool", "text": (
-                    f"Matched tag {', '.join(tags)} directly: {len(results):,} notes.")}})
-            return results, {"tag_subtrees": tags,
-                             "explanation": "Matched the named resource's tag directly."}
-
-        def relay(event):
-            # Surface the card finder's tag browsing in Thinking; its token-level
-            # reasoning stays internal so it can't interleave with the agent's.
-            if self._on_event and event.get("event") == "tool":
-                self._on_event({"event": "tool", "step": {**event["step"], "type": "tool"}})
-
-        results, plan, debug = assisted_search(
-            selection, limit=organize.MAX_NOTES, deck=deck, max_iterations=10,
-            model=self.model, on_event=relay if self._on_event else None,
-            cancelled=self._cancelled,
-        )
-        if debug.get("rate_limited"):
-            raise RateLimitExhausted(debug["rate_limited"])
-        return results, plan
-
-    def _tool_propose_card_action(self, args: dict) -> dict:
-        from . import anki_connect, organize
-
-        action = str(args.get("action") or "").strip().lower()
-        if action not in organize.CARD_ACTIONS:
-            return {"error": "action must be 'suspend' or 'unsuspend'"}
-        deck_raw = str(args.get("deck") or "").strip()
-        selection = str(args.get("selection") or "").strip()
-        except_selection = str(args.get("except_selection") or "").strip()
-        if not deck_raw and not selection:
-            return {"error": "missing_scope",
-                    "message": "Ask the student which deck or which cards to change."}
-        try:
-            anki_connect.check()
-            existing = anki_connect.deck_names()
-        except anki_connect.AnkiConnectError as e:
-            return {"error": "anki_unavailable", "message": str(e)}
-        deck = ""
-        if deck_raw:
-            try:
-                resolved = organize.resolve_target(deck_raw, existing, self.question)
-            except ValueError as e:
-                return {"error": "invalid_deck_name", "message": str(e)}
-            if not resolved["exists"]:
-                return {"error": "deck_not_found", "deck": resolved["target"],
-                        "suggestions": resolved["suggestions"],
-                        "message": "No deck by that name. Ask which deck they meant."}
-            deck = resolved["target"]
-
-        nids = None
-        if selection:
-            nids, _, _ = self._find_nids(selection, context_deck=deck)
-            if nids and deck:
-                # Only the deck's own notes matter, and a collection-wide match
-                # (e.g. every Boards and Beyond note) can exceed MAX_NOTES.
-                nids = organize.notes_in_deck(deck, nids)
-            if not nids:
-                return {"error": "no_matching_cards", "selection": selection,
-                        "message": "No cards matched that description"
-                                   + (f" in '{deck}'" if deck else "") + ", so nothing would change."}
-            if len(nids) > organize.MAX_NOTES:
-                return {"error": "too_many_cards", "message": (
-                    f"That's more than {organize.MAX_NOTES:,} notes. Ask the student to name a deck "
-                    "or narrow the description.")}
-        exclude: list[int] = []
-        kept_sample: list[str] = []
-        if except_selection:
-            exclude, by_nid, by_tag = self._find_nids(except_selection, context_deck=deck)
-            # Cards to KEEP favour recall: missing one would suspend a card the
-            # student wanted. So for a short topic ("GERD") add every card whose
-            # text contains those words. Not when a tag subtree matched (the
-            # tag is exact), and not for long descriptions: every word must
-            # match, and words like "boards", "section", "and" are on
-            # thousands of cards, which kept 1,068 extra cards in one test.
-            if not by_tag and _is_short_topic(except_selection):
-                for r in search.fast_search("", limit=organize.MAX_NOTES, any_keywords=[except_selection]):
-                    if r.get("nid"):
-                        by_nid.setdefault(int(r["nid"]), r)
-            exclude = sorted(by_nid)
-            if not exclude:
-                # Never fall back to changing everything when the exception
-                # can't be found: that would suspend the cards they wanted kept.
-                return {"error": "exception_not_found", "except_selection": except_selection,
-                        "message": "Couldn't find the cards to keep, so nothing was prepared. "
-                                   "Ask the student to describe them differently."}
-            if deck:
-                # Keep only notes that are in the deck: the rest can't be
-                # suspended here anyway, and the full list can exceed MAX_NOTES.
-                exclude = organize.notes_in_deck(deck, exclude)
-                deck_has_cards = bool(exclude) or bool(
-                    anki_connect.invoke("findCards", query=organize._search_term(deck)))
-                if not exclude and deck_has_cards:
-                    # None of the cards to keep are in this deck. Don't silently
-                    # turn "everything except X" into "everything".
-                    return {"error": "exception_not_in_deck", "except_selection": except_selection,
-                            "message": f"None of the cards about '{except_selection}' are in "
-                                       f"'{deck}', so nothing was prepared. Tell the student and "
-                                       "ask whether they still want the whole deck changed."}
-                kept_sample = [by_nid[n]["front"][:120] for n in exclude[:6] if n in by_nid]
-            if len(exclude) > organize.MAX_KEEP_NOTES:
-                return {"error": "too_many_cards", "message": (
-                    f"The cards to keep are more than {organize.MAX_KEEP_NOTES:,} notes. Ask the "
-                    "student to name a deck or narrow the description.")}
-        spec = {"action": action, "deck": deck, "nids": nids, "exclude_nids": exclude}
-        preview = organize.preview_card_action(spec)
-        out = {
-            "action": action, "deck": deck, "selection": selection,
-            "except_selection": except_selection,
-            "cards_to_change": preview["cards_to_change"],
-            "already": preview["already"], "kept_cards": preview["kept"],
-            "kept_sample": kept_sample,
-        }
-        if not preview["cards_to_change"]:
-            if preview["already"] or preview["kept"]:
-                out["note"] = f"Nothing to do: those cards are already {action}ed."
-            else:
-                where = f"The deck '{deck}'" if deck else "That selection"
-                out["note"] = (f"Nothing to do: {where} has no cards right now (it may be empty "
-                               "or the cards were moved elsewhere). Tell the student plainly.")
-            return out
-        self.proposals.append({
-            "id": len(self.proposals) + 1, "action": action, "deck": deck,
-            "selection": selection, "except_selection": except_selection,
-            "nids": nids, "exclude_nids": exclude,
-            "count": preview["cards_to_change"], "kept": preview["kept"],
-            "kept_sample": kept_sample, "target": deck,
-        })
-        verb = "suspended" if action == "suspend" else "unsuspended"
-        out["reply_instructions"] = (
-            "Do not call more tools. Reply in 1-3 short sentences and nothing else: "
-            f"say {preview['cards_to_change']:,} cards"
-            + (f" in '{deck}'" if deck else "") + f" will be {verb}"
-            + (f", keeping {preview['kept']:,} cards about '{except_selection}'" if except_selection else "")
-            + f", and that they can click 'Review & {action}' below to preview and confirm. "
-            "Nothing has changed yet. Do not explain medical content; no citations."
-        )
-        return out
-
-    def _tool_propose_undo(self, args: dict) -> dict:
-        from . import organize
-
-        raw = args.get("change_ids")
-        wanted = [str(c).strip() for c in raw] if isinstance(raw, list) else []
-        wanted = [c for c in dict.fromkeys(wanted) if c]
-        if not wanted:
-            return {"error": "missing_change_ids",
-                    "message": "Pick the change ids to undo from the recent changes list."}
-        recent = {m["id"]: m for m in organize.list_moves(limit=organize.HISTORY_LIMIT)}
-        unknown = [c for c in wanted if c not in recent]
-        if unknown:
-            return {"error": "unknown_change_ids", "ids": unknown,
-                    "message": "Those ids aren't in the change history. Use ids from the list."}
-        already = [c for c in wanted if recent[c].get("status") == "undone"]
-        todo = [recent[c] for c in wanted if recent[c].get("status") != "undone"]
-        if not todo:
-            return {"note": "Those changes were already undone; nothing to do. Tell the student.",
-                    "already_undone": already}
-        todo.sort(key=lambda m: m.get("created") or 0, reverse=True)      # newest first
-        changes = [{k: m.get(k) for k in ("id", "action", "cards", "target", "label", "created")}
-                   for m in todo]
-        self.proposals.append({
-            "id": len(self.proposals) + 1, "action": "undo", "changes": changes,
-            "count": sum(int(m.get("cards") or 0) for m in todo),
-        })
-        described = "; ".join(
-            f"{_describe_change(m)}" for m in todo)
-        return {
-            "changes_to_undo": len(todo), "already_undone": already,
-            "reply_instructions": (
-                "Do not call more tools. Reply in 1-3 short sentences and nothing else: "
-                f"say these will be undone: {described}; and that they can click "
-                "'Review & undo' below to confirm. Nothing has changed yet."
-                + (" Mention that some of the changes were already undone." if already else "")
-            ),
-        }
-
     def _dispatch(self, name: str, args: dict) -> dict:
         try:
             if name == "search_deck":
                 return self._tool_search_deck(args)
             if name == "read_note":
                 return self._tool_read_note(args)
-            offered = {t["function"]["name"] for t in self.tool_spec}
-            if name == "propose_move" and name in offered:
-                return self._tool_propose_move(args)
-            if name == "propose_card_action" and name in offered:
-                return self._tool_propose_card_action(args)
-            if name == "propose_undo" and name in offered:
-                return self._tool_propose_undo(args)
             return {"error": f"unknown_tool:{name}"}
         except (TutorCancelled, RateLimitExhausted):
             raise
@@ -856,31 +587,12 @@ class AgentSession:
                 f"read_note({str(args.get('guid', ''))[:10]}…) → "
                 f"ref [{result.get('ref', '?')}]"
             )
-        if name == "propose_card_action":
-            kept = f", keeping {result.get('kept_cards', 0)} cards" if result.get("except_selection") else ""
-            return (f"Prepared {result.get('action')}: {result.get('cards_to_change', 0)} cards "
-                    f"in {result.get('deck') or 'the matched notes'}{kept}")
-        if name == "propose_move":
-            new = "" if result.get("target_exists") else " (new deck)"
-            return (
-                f"Prepared move: {result.get('notes_matched', 0)} notes "
-                f"({result.get('selection', '')!r}) → {result.get('target_deck', '')}{new}"
-            )
         return f"{name}({_fmt_args(args)})"
 
     def _tool_choice(self, iteration: int):
-        """The first round must use the deck, so answers stay grounded.
-
-        With only search tools that means forcing `search_deck`. When the
-        session can also prepare card moves, any tool is allowed in the first
-        round: an organizing request should go straight to `propose_move`,
-        and the provider rejects a call to any tool other than a forced one.
-        """
-        if not (self.require_deck_search and iteration == 0):
-            return "auto"
-        if any(t["function"]["name"] in PROPOSAL_TOOLS for t in self.tool_spec):
-            return "required"
-        return {"type": "function", "function": {"name": "search_deck"}}
+        if self.require_deck_search and iteration == 0:
+            return {"type": "function", "function": {"name": "search_deck"}}
+        return "auto"
 
     # ---- main loop -----------------------------------------------------
 
@@ -893,7 +605,6 @@ class AgentSession:
         }
         t0 = time.perf_counter()
         self._on_event, self._cancelled = on_event, cancelled
-        debug["move_proposals"] = self.proposals
 
         if not self.question.strip():
             return "Ask a question.", [], debug
@@ -955,11 +666,10 @@ class AgentSession:
                 except TutorCancelled:
                     raise
                 except Exception as e:
-                    # Both "required" (Organize) and a named function (Tutor)
-                    # can reject a text reply when no tool fits, e.g. a greeting.
+                    # A forced search may reject a text reply to a greeting.
                     # Relax only that validation failure, once. Keep tools and
                     # the grounding prompt available for study questions.
-                    forced_tool = choice == "required" or isinstance(choice, dict)
+                    forced_tool = isinstance(choice, dict)
                     if not forced_tool or "did not call a tool" not in str(e):
                         raise
                     debug["tool_choice_fallback"] = True
@@ -1081,188 +791,7 @@ class AgentSession:
 # Tutor — agentic, deck-grounded explanations. Multi-turn conversation.
 # ---------------------------------------------------------------------------
 
-PROPOSE_MOVE_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "propose_move",
-        "description": (
-            "Prepare a move of a set of cards into another Anki deck, for when "
-            "the student asks to move / put / add / organize cards into a deck. "
-            "Finds every matching card (it browses the real tag tree itself) "
-            "and returns how many notes matched, the resolved destination, and "
-            "sample cards. It does NOT move anything: the student reviews a "
-            "preview and confirms with a button shown under your reply."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "selection": {
-                    "type": "string",
-                    "description": (
-                        "Plain-English description of the cards, keeping every "
-                        "resource, system, and filter the student named, e.g. "
-                        "'Boards and Beyond GI cards'. Do not include the destination."
-                    ),
-                },
-                "target_deck": {
-                    "type": "string",
-                    "description": (
-                        "Destination deck copied EXACTLY as the student wrote "
-                        "it, every word included (deck names can contain words "
-                        "like 'cards'), with '::' between levels if they gave a "
-                        "path. E.g. 'GI', 'Study Deck::GI cards'. The app "
-                        "matches it to their existing decks."
-                    ),
-                },
-            },
-            "required": ["selection", "target_deck"],
-        },
-    },
-}
-
-# The agent drives its own retrieval with the deck tools, and can prepare
-# (never perform) card moves.
-TUTOR_TOOLS = [
-    t for t in AGENT_TOOLS
-    if t["function"]["name"] in ("search_deck", "read_note")
-]
-
-PROPOSE_CARD_ACTION_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "propose_card_action",
-        "description": (
-            "Prepare suspending or unsuspending cards, e.g. 'in my GI deck, "
-            "suspend everything except GERD' -> action='suspend', "
-            "deck='GI', except_selection='GERD'. Finds the cards itself and "
-            "returns counts. It does NOT change anything: the student reviews "
-            "a preview and confirms with a button under your reply."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["suspend", "unsuspend"]},
-                "deck": {
-                    "type": "string",
-                    "description": (
-                        "Deck to act within, copied EXACTLY as the student wrote "
-                        "it (subdecks included). Omit only if they named no deck."
-                    ),
-                },
-                "selection": {
-                    "type": "string",
-                    "description": (
-                        "Which cards to act on, in plain English. Omit to act on "
-                        "every card in `deck`."
-                    ),
-                },
-                "except_selection": {
-                    "type": "string",
-                    "description": (
-                        "Cards to leave alone, e.g. 'GERD' for 'everything "
-                        "except GERD'. Keep the student's topic wording."
-                    ),
-                },
-            },
-            "required": ["action"],
-        },
-    },
-}
-
-PROPOSE_UNDO_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "propose_undo",
-        "description": (
-            "Prepare undoing earlier changes this app made (card moves, "
-            "suspends, unsuspends), e.g. 'undo that', 'put the GI cards back', "
-            "'undo everything I did to my GI subdeck'. Pick the ids from the "
-            "RECENT CHANGES list in your instructions. It does NOT undo "
-            "anything: the student confirms with a button under your reply."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "change_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Ids of the changes to undo, from RECENT CHANGES.",
-                },
-            },
-            "required": ["change_ids"],
-        },
-    },
-}
-
-PROPOSAL_TOOLS = ("propose_move", "propose_card_action", "propose_undo")
-RECENT_CHANGES_SHOWN = 10
-
-
-def _describe_change(m: dict) -> str:
-    cards = f"{int(m.get('cards') or 0):,} cards"
-    action = m.get("action") or "move"
-    what = (f"{cards} {action}ed" + (f" in '{m['target']}'" if m.get("target") else "")
-            if action in ("suspend", "unsuspend") else f"{cards} moved to '{m.get('target')}'")
-    return what + (f" (request: \"{m['label']}\")" if m.get("label") else "")
-
-
-def _recent_changes_prompt() -> str:
-    """The change history, so 'undo that' can name exact ids."""
-    from . import organize
-    try:
-        moves = organize.list_moves(limit=RECENT_CHANGES_SHOWN)
-    except Exception:
-        return ""
-    if not moves:
-        return "\n\nRECENT CHANGES: none yet, so there is nothing to undo."
-    now = time.time()
-    lines = []
-    for m in moves:
-        mins = max(0, int((now - (m.get("created") or now)) // 60))
-        age = f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
-        status = "ALREADY UNDONE" if m.get("status") == "undone" else "active"
-        lines.append(f"- id {m['id']} · {age} · {status} · {_describe_change(m)}")
-    return ("\n\nRECENT CHANGES (newest first; only 'active' ones can be undone):\n"
-            + "\n".join(lines))
-
-# ---------------------------------------------------------------------------
-# Organize tab: organizes the collection (move / suspend / unsuspend).
-# Separate from the Tutor, which stays read-only. The model can only PREPARE
-# changes; each one is applied by the student's confirm click in the UI.
-# ---------------------------------------------------------------------------
-
-AGENT_ORGANIZER_TOOLS = TUTOR_TOOLS + [PROPOSE_MOVE_TOOL, PROPOSE_CARD_ACTION_TOOL, PROPOSE_UNDO_TOOL]
-
-AGENT_ORGANIZER_SYSTEM = (
-    "You are the assistant in the Organize tab, helping organize a medical student's "
-    "Anki collection. You can prepare three kinds of changes, which the "
-    "student reviews in a preview and confirms with a button under your "
-    "reply. You never change anything yourself.\n\n"
-    "MOVING: If the student asks to move, put, add, or organize cards into "
-    "a deck (e.g. 'put all Boards and Beyond GI cards in my GI deck'), call "
-    "`propose_move` once with the card description and the destination "
-    "copied exactly as they wrote it. If they didn't say where the cards "
-    "should go, ask instead of guessing.\n\n"
-    "SUSPENDING: If the student asks to suspend or unsuspend cards (e.g. 'in "
-    "my GI deck, suspend everything except GERD'), call `propose_card_action` "
-    "once.\n\n"
-    "UNDOING: If the student asks to undo, revert, or put back an earlier "
-    "change ('undo that', 'undo all the cards I just added to my GI "
-    "subdeck'), call `propose_undo` once with the matching ids from RECENT "
-    "CHANGES below. 'That' / 'the last change' means the newest active one; "
-    "'everything' or a deck name means every active change matching it. If "
-    "none match, or they are already undone, say so instead of calling it.\n\n"
-    "After any of these tools, follow its `reply_instructions`: one to three short "
-    "sentences, never claiming anything has changed yet. If a tool reports "
-    "0 matches, a missing deck (mention its `suggestions`), or that Anki "
-    "isn't reachable, say so plainly and suggest what to try. You may use "
-    "`search_deck` or `read_note` to work out what the student means.\n\n"
-    "Study questions belong in the Tutor tab: if asked one, say in one "
-    "sentence that the Tutor tab answers questions with citations. If asked "
-    "for a change you have no tool for (deleting cards, editing card text, "
-    "changing deck options), say so in one sentence. No citations, no "
-    "medical explanations."
-)
+TUTOR_TOOLS = [t for t in AGENT_TOOLS if t["function"]["name"] in ("search_deck", "read_note")]
 
 TUTOR_AGENT_SYSTEM = (
     "You are a medical tutor helping a US MS1 study for USMLE Step 1. You "
@@ -1401,29 +930,12 @@ def tutor_chat(
     )
 
 
-def agent_chat(
-    messages: list[dict], *, deck: str = "", max_iterations: int = 12,
-    model: str | None = None, on_event=None, cancelled=None,
-) -> tuple[str, list[dict], dict]:
-    """Organize tab: prepares moves / suspends from plain-English requests.
-
-    Same contract as `tutor_chat`; prepared changes are returned in
-    `debug["move_proposals"]` and are applied only by the user's confirm click.
-    """
-    return _chat_with_retries(
-        messages, system_prompt=AGENT_ORGANIZER_SYSTEM + _recent_changes_prompt(),
-        tools=AGENT_ORGANIZER_TOOLS,
-        first_turn_format="", deck=deck,
-        max_iterations=max_iterations, model=model, on_event=on_event, cancelled=cancelled,
-    )
-
-
 def _chat_with_retries(
     messages: list[dict], *, system_prompt: str, tools: list, first_turn_format: str,
     deck: str = "", max_iterations: int = 12,
     model: str | None = None, on_event=None, cancelled=None,
 ) -> tuple[str, list[dict], dict]:
-    """Shared multi-turn loop with retries for the Tutor and Organize tabs."""
+    """Run a multi-turn Tutor conversation with retries."""
     base_prompt = system_prompt
     trimmed = (
         messages[-TUTOR_MAX_HISTORY:]
@@ -1536,9 +1048,6 @@ def _chat_with_retries(
             error, debug.get("finish_reason"),
         )
 
-    # A failed answer and its sources must never enter conversation history,
-    # and a move prepared by a failed attempt must not be offered.
-    debug.pop("move_proposals", None)
     return "", [], debug
 
 
@@ -1795,8 +1304,6 @@ def _run_planner(
         except TutorCancelled:
             raise
         except RateLimitExhausted as e:
-            # Callers that act on the plan (card moves) must not read an
-            # empty plan as "no cards matched".
             debug["error"] = f"{type(e).__name__}:{e}"
             debug["rate_limited"] = str(e)
             break
@@ -1919,7 +1426,7 @@ def _search_completion(client, thinking: list[dict], *, iteration=1, phase="plan
 
 # ---------------------------------------------------------------------------
 # Direct tag selection — "Boards and Beyond GI anatomy" -> one tag subtree,
-# with no model calls. Conservative: any doubt falls back to the AI finder.
+# with no model calls. Ambiguous matches return None.
 # ---------------------------------------------------------------------------
 
 # Spoken resource names -> resource labels used in hierarchical tags.
@@ -1992,15 +1499,6 @@ def _word_in_segment(word: str, segment_words: list[str]) -> bool:
         if len(word) >= 5 and w.startswith(word):          # "embryo" -> "embryology"
             return True
     return False
-
-
-def _is_short_topic(text: str) -> bool:
-    """A topic name ("GERD", "liver disease") rather than a description: at
-    most 3 meaningful words and no resource name."""
-    lowered = " " + " ".join(text.casefold().split()) + " "
-    if any(f" {a} " in lowered for aliases in RESOURCE_ALIASES.values() for a in aliases):
-        return False
-    return 0 < len([w for w in _words(text) if w not in _FILLER_WORDS]) <= 3
 
 
 def direct_tag_selection(selection: str, *, deck: str = "",

@@ -1,9 +1,8 @@
 """Move a set of notes' cards into another Anki deck, with an undo log.
 
-Flow: the UI (or the natural-language organizer) produces a list of Anki note
-ids. `preview_move` reports what would happen; nothing changes until the user
-confirms and `move_notes` runs. Before any write, every card's original deck is
-recorded in a history file so `undo_move` can put it back.
+Search supplies a list of note IDs. The user selects a destination and
+reviews the preview before confirming. Each card's original deck is saved
+before the move so it can be restored later.
 
 All writes go through AnkiConnect (see anki_connect.py).
 """
@@ -26,7 +25,6 @@ from .settings import data_dir
 
 HISTORY_LIMIT = 50           # move batches kept for undo
 MAX_NOTES = 20000            # safety bound on the notes one change acts on
-MAX_KEEP_NOTES = 100000      # "everything except ..." lists: kept cards aren't changed
 _DECK_NAME_MAX = 250
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _lock = threading.RLock()
@@ -41,6 +39,16 @@ class StalePreview(ValueError):
 
 class ChangeUncertain(anki.AnkiConnectError):
     """Anki may have applied the write; its recovery record must be retained."""
+
+
+def refresh_index():
+    """Publish a complete snapshot and invalidate previews captured before refresh."""
+    with _lock:
+        if not ingest.DECK_PATH.is_file():
+            raise ValueError("Collection unavailable. Finish syncing and retry.")
+        ingest.ensure_built(force=True)
+        search.reset_conn()
+        _previews.clear()
 
 
 def _collection() -> str:
@@ -137,73 +145,6 @@ def clean_nids(raw: object, limit: int = MAX_NOTES) -> list[int]:
     return nids
 
 
-def _deck_named_in(message: str, existing: list[str], name: str) -> str | None:
-    """An existing deck the student named verbatim, when the model's name is a
-    shortened form of it: the full path ("Study Deck::GI cards" passed
-    as "Study Deck::GI") or a unique subdeck name ("GI subdeck" passed
-    as "GI"). Longest match wins."""
-    text = " " + " ".join(re.sub(r"[^\w:&]+", " ", (message or "").casefold().replace(" :: ", "::")).split()) + " "
-    want = name.casefold()
-
-    def said(phrase: str) -> bool:
-        return f" {phrase} " in text
-
-    by_path = [d for d in existing if "::" in d and said(d.casefold()) and d.casefold().startswith(want)]
-    if by_path:
-        return max(by_path, key=len)
-    by_leaf = [d for d in existing
-               if said(d.split("::")[-1].casefold()) and d.split("::")[-1].casefold().startswith(want)]
-    longest = max((len(d.split("::")[-1]) for d in by_leaf), default=0)
-    best = [d for d in by_leaf if len(d.split("::")[-1]) == longest]
-    return best[0] if len(best) == 1 else None
-
-
-def resolve_target(raw: object, existing: list[str], message: str = "") -> dict:
-    """Match what the student called a deck ("my GI deck" -> "GI") to a real one.
-
-    Exact (case-insensitive) path wins; then an existing deck path the
-    student typed verbatim in `message`; then a UNIQUE deck whose last level
-    matches (e.g. "GI" -> "Study Deck::GI"); otherwise the name is
-    treated as a new deck, with close existing names offered as suggestions.
-    """
-    name = clean_deck_name(raw)
-    # "my GI subdeck" means the GI subdeck: drop a leading possessive or
-    # article when what's left names a real deck.
-    first, _, rest = name.partition(" ")
-    if rest and first.casefold() in ("my", "the", "our") and "::" not in first:
-        stripped = resolve_target(rest, existing, message)
-        if stripped["exists"]:
-            return stripped
-    return _resolve_target(name, existing, message)
-
-
-def _resolve_target(name: str, existing: list[str], message: str) -> dict:
-    import difflib
-
-    by_path = {d.casefold(): d for d in existing}
-    # What the student actually typed beats the model's (possibly shortened)
-    # name, even when the shortened name is itself a real deck.
-    typed = _deck_named_in(message, existing, name)
-    if typed:
-        return {"target": typed, "exists": True, "suggestions": []}
-    if name.casefold() in by_path:
-        return {"target": by_path[name.casefold()], "exists": True, "suggestions": []}
-    leaf = name.split("::")[-1].casefold()
-    same_leaf = [d for d in existing if d.split("::")[-1].casefold() == leaf]
-    if "::" not in name and len(same_leaf) == 1:
-        return {"target": same_leaf[0], "exists": True, "suggestions": []}
-    # A new subdeck's own parents ("Study Deck" for "Study Deck::GI")
-    # aren't alternatives the student might have meant.
-    parts = name.casefold().split("::")
-    ancestors = {"::".join(parts[:i]) for i in range(1, len(parts))}
-    close = difflib.get_close_matches(name, existing, n=3, cutoff=0.6)
-    # "GI" -> "Study Deck::GI subdeck": subdecks whose name starts with it.
-    starts = [d for d in existing if d.split("::")[-1].casefold().startswith(leaf)]
-    suggestions = [d for d in dict.fromkeys(same_leaf + starts + close)
-                   if d.casefold() not in ancestors][:5]
-    return {"target": name, "exists": False, "suggestions": suggestions}
-
-
 def _outside_index_scope(target: str) -> bool:
     scope = (ingest.DECK_NAME or "").strip()
     return bool(scope) and not (target == scope or target.startswith(scope + "::"))
@@ -273,15 +214,19 @@ def list_moves(limit: int = 10) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _sync_cache(decks_by_nid: dict[int, set[str]]) -> None:
+def _sync_cache(decks_by_nid: dict[int, set[str]], updates: dict[int, str]) -> None:
     try:
         con = search.get_conn()
         with con:
+            con.executemany("UPDATE card_states SET deck=? WHERE card_id=?",
+                            [(name, cid) for cid, name in updates.items()])
             for nid, decks in decks_by_nid.items():
                 row = con.execute("SELECT guid FROM notes WHERE nid = ?", (nid,)).fetchone()
                 if not row or not decks:
                     continue
                 guid = row["guid"]
+                current = {r[0] for r in con.execute("SELECT DISTINCT deck FROM card_states WHERE guid=?", (guid,))}
+                decks = current or decks
                 con.execute("DELETE FROM note_decks WHERE guid = ?", (guid,))
                 con.executemany("INSERT OR IGNORE INTO note_decks (guid, deck) VALUES (?, ?)",
                                 [(guid, d) for d in decks])
@@ -296,12 +241,17 @@ def _sync_cache(decks_by_nid: dict[int, set[str]]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _plan(nids: list[int], target: str):
+def _plan(nids: list[int], target: str, source: str):
     by_note = anki.cards_by_note(nids)
     card_ids = [c for cards in by_note.values() for c in cards]
     current = anki.decks_of_cards(card_ids)
+    if source and _outside_index_scope(source):
+        raise ValueError("Choose a source within the indexed deck.")
+    scope = source or ingest.DECK_NAME
+    allowed = {cid for cid, name in current.items()
+               if not scope or name == scope or name.startswith(scope + "::")}
     to_move = [(cid, nid, current[cid]) for nid, cards in by_note.items()
-               for cid in cards if cid in current and current[cid] != target]
+               for cid in cards if cid in allowed and current[cid] != target]
     already = sum(1 for cid in card_ids if current.get(cid) == target)
     return by_note, to_move, already
 
@@ -311,21 +261,22 @@ def _move_snapshot(by_note: dict, to_move: list, already: int) -> dict:
             "notes": sorted([[nid, sorted(cards)] for nid, cards in by_note.items()])}
 
 
-def preview_move(nids: list[int], target: str) -> dict:
+def preview_move(nids: list[int], target: str, source: str = "") -> dict:
     """Describe a move without changing anything."""
     target = clean_deck_name(target)
     collection = _check_collection()
-    by_note, to_move, already = _plan(nids, target)
+    by_note, to_move, already = _plan(nids, target, source)
     from_counts = Counter(deck for _, _, deck in to_move)
     target_exists = target in anki.deck_names()
     _check_collection(collection)
-    token = _remember_preview(collection, {"action": "move", "nids": sorted(nids), "target": target},
+    token = _remember_preview(collection, {"action": "move", "nids": sorted(nids), "target": target, "source": source},
                               _move_snapshot(by_note, to_move, already))
     return {
         "preview_id": token,
         "target": target,
         "target_exists": target_exists,
         "notes": len(by_note),
+        "outside_source": sum(map(len, by_note.values())) - len(to_move) - already,
         "missing_notes": len(nids) - len(by_note),
         "cards_to_move": len(to_move),
         "already_in_target": already,
@@ -335,14 +286,14 @@ def preview_move(nids: list[int], target: str) -> dict:
     }
 
 
-def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, label: str = "") -> dict:
-    """Move every card of `nids` into `target`, logging originals first."""
+def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, label: str = "", source: str = "") -> dict:
+    """Move the selected notes' in-scope cards into `target`, logging originals first."""
     target = clean_deck_name(target)
     with _lock:
         collection = _check_collection()
         reviewed = _take_preview(preview_id, collection,
-                                 {"action": "move", "nids": sorted(nids), "target": target})
-        by_note, to_move, already = _plan(nids, target)
+                                 {"action": "move", "nids": sorted(nids), "target": target, "source": source})
+        by_note, to_move, already = _plan(nids, target, source)
         _require_snapshot(reviewed, _move_snapshot(by_note, to_move, already))
         if not to_move:
             return {"id": None, "moved": 0, "already_in_target": already, "target": target}
@@ -368,7 +319,7 @@ def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, l
             _update_entry(move_id, status="done")
         except Exception as error:
             _uncertain(move_id, error)
-    _sync_cache({nid: {target} for nid in by_note})
+    _sync_cache({nid: {target} for _, nid, _ in to_move}, actual)
     return {"id": move_id, "moved": len(to_move), "already_in_target": already,
             "notes": len(by_note), "target": target}
 
@@ -410,106 +361,13 @@ def undo_move(move_id: str) -> dict:
             _update_entry(move_id, status="undone", undone_at=int(time.time()))
         except Exception as error:
             _uncertain(move_id, error)
-    _sync_cache(decks_by_nid)
+    _sync_cache(decks_by_nid, {cid: deck for deck, ids in groups.items() for cid in ids})
     return {"id": move_id, "restored": sum(len(v) for v in groups.values()),
             "skipped": skipped, "decks": sorted(groups)}
 
 
-# ---------------------------------------------------------------------------
-# Suspend / unsuspend a set of cards (e.g. "in my GI deck, suspend everything
-# except GERD"). Same pattern as moves: preview, user-confirmed apply, undo.
-# ---------------------------------------------------------------------------
-
+# Older desktop versions also recorded suspension changes. Keep undo available.
 CARD_ACTIONS = ("suspend", "unsuspend")
-
-
-def _search_term(value: str) -> str:
-    """Quote a deck name for Anki's search syntax (where * and _ are wildcards)."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("*", "\\*").replace("_", "\\_")
-    return f'"deck:{escaped}"'
-
-
-def notes_in_deck(deck: str, nids: list[int], chunk: int = 1000) -> list[int]:
-    """The subset of `nids` with a card in `deck` (or its subdecks), asked of
-    Anki in chunks so the search string stays short."""
-    found: set[int] = set()
-    ids = sorted({int(n) for n in nids})
-    for i in range(0, len(ids), chunk):
-        part = ids[i:i + chunk]
-        found.update(anki.invoke("findNotes", query=_search_term(deck) + " nid:" + ",".join(map(str, part))))
-    return sorted(found)
-
-
-def clean_card_spec(raw: dict) -> dict:
-    """Validate {action, deck, nids, exclude_nids} from the UI.
-
-    `nids` None means "every note in the deck"; a list restricts to those
-    notes. `exclude_nids` are notes to leave alone. A deck or a note list is
-    required so a request can never touch the whole collection by accident.
-    """
-    action = raw.get("action")
-    if action not in CARD_ACTIONS:
-        raise ValueError("Unknown card action.")
-    deck = raw.get("deck")
-    deck = clean_deck_name(deck) if deck else ""
-    nids = None if raw.get("nids") is None else clean_nids(raw.get("nids"))
-    exclude = ([] if not raw.get("exclude_nids")
-               else clean_nids(raw.get("exclude_nids"), limit=MAX_KEEP_NOTES))
-    if not deck and nids is None:
-        raise ValueError("Choose a deck or a set of cards first.")
-    return {"action": action, "deck": deck, "nids": nids, "exclude_nids": exclude}
-
-
-def _card_query(spec: dict, extra: str = "") -> str:
-    parts = []
-    if spec["deck"]:
-        parts.append(_search_term(spec["deck"]))
-    if spec["nids"] is not None:
-        parts.append("nid:" + ",".join(map(str, spec["nids"])))
-    if spec["exclude_nids"]:
-        parts.append("-nid:" + ",".join(map(str, spec["exclude_nids"])))
-    if extra:
-        parts.append(extra)
-    return " ".join(parts)
-
-
-def _cards_to_change(spec: dict) -> tuple[list[int], int]:
-    """(cards whose state would change, cards already in that state)."""
-    cards = anki.invoke("findCards", query=_card_query(spec))
-    if not cards:
-        return [], 0
-    suspended = set(anki.invoke("findCards", query=_card_query(spec, "is:suspended")))
-    want_suspended = spec["action"] == "suspend"
-    change = [c for c in cards if (c in suspended) != want_suspended]
-    return change, len(cards) - len(change)
-
-
-def _kept_cards(spec: dict) -> int:
-    """Cards in the deck deliberately left alone (the 'except ...' part)."""
-    if not (spec["deck"] and spec["exclude_nids"]):
-        return 0
-    query = _search_term(spec["deck"]) + " nid:" + ",".join(map(str, spec["exclude_nids"]))
-    return len(anki.invoke("findCards", query=query))
-
-
-def preview_card_action(spec: dict) -> dict:
-    collection = _check_collection()
-    if spec["deck"] and spec["deck"] not in anki.deck_names():
-        raise ValueError(f"There's no deck named {spec['deck']!r}.")
-    change, already = _cards_to_change(spec)
-    # Note ids for the preview's card lists: what changes, and what's kept.
-    state = "-is:suspended" if spec["action"] == "suspend" else "is:suspended"
-    change_nids = anki.invoke("findNotes", query=_card_query(spec, state)) if change else []
-    kept_nids = []
-    if spec["deck"] and spec["exclude_nids"]:
-        kept_nids = anki.invoke("findNotes", query=_search_term(spec["deck"]) + " nid:"
-                                + ",".join(map(str, spec["exclude_nids"])))
-    kept = _kept_cards(spec)
-    _check_collection(collection)
-    token = _remember_preview(collection, spec, {"cards": sorted(change), "already": already})
-    return {"preview_id": token, "action": spec["action"], "deck": spec["deck"], "cards_to_change": len(change),
-            "already": already, "kept": kept,
-            "change_nids": sorted(change_nids), "kept_nids": sorted(kept_nids)}
 
 
 def _verify_card_state(cards: list[int], action: str, collection: str) -> None:
@@ -523,32 +381,6 @@ def _verify_card_state(cards: list[int], action: str, collection: str) -> None:
         if set(anki.invoke("findCards", query=query)) != set(chunk):
             raise anki.AnkiConnectError("Couldn't verify all card changes.")
     _check_collection(collection)
-
-
-def apply_card_action(spec: dict, *, preview_id: str | None = None, label: str = "") -> dict:
-    with _lock:
-        collection = _check_collection()
-        reviewed = _take_preview(preview_id, collection, spec)
-        if spec["deck"] and spec["deck"] not in anki.deck_names():
-            raise ValueError(f"There's no deck named {spec['deck']!r}.")
-        change, already = _cards_to_change(spec)
-        _require_snapshot(reviewed, {"cards": sorted(change), "already": already})
-        if not change:
-            return {"id": None, "changed": 0, "already": already, "action": spec["action"]}
-        action_id = uuid.uuid4().hex[:12]
-        entry = {"id": action_id, "created": int(time.time()), "action": spec["action"],
-                 "target": spec["deck"], "label": str(label)[:200], "status": "pending",
-                 "cards": change, "collection": collection}
-        _write_history(_read_history() + [entry])          # log before writing
-        try:
-            _check_collection(collection)
-            anki.invoke(spec["action"], cards=change)
-            _verify_card_state(change, spec["action"], collection)
-            _update_entry(action_id, status="done")
-        except Exception as error:
-            _uncertain(action_id, error)
-    return {"id": action_id, "changed": len(change), "already": already,
-            "action": spec["action"], "deck": spec["deck"]}
 
 
 def _undo_card_action(entry: dict) -> dict:

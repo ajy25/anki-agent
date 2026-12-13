@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--require-notarization", action="store_true")
     parser.add_argument("--work-dir", type=Path)
+    parser.add_argument("--unmounted", action="store_true",
+                        help="Create the local HFS+ preview image without attaching a disk device.")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("Build Mac apps on a Mac of the target architecture.")
@@ -95,8 +97,14 @@ def main():
         suffix = platform.machine()
         label = f"Anki-Agent-{VERSION}-macOS-{suffix}" + ("" if notary else "-preview")
         dmg, archive = output / f"{label}.dmg", output / f"{label}.zip"
-        run("hdiutil", "create", "-volname", "Anki Agent", "-srcfolder", stage,
-            "-format", "UDZO", "-ov", dmg)
+        if args.unmounted:
+            raw = work / "uncompressed.dmg"
+            run("hdiutil", "makehybrid", "-hfs", "-hfs-volume-name", "Anki Agent", "-ov", "-o", raw, stage)
+            run("hdiutil", "convert", raw, "-format", "UDZO", "-ov", "-o", dmg)
+        else:
+            run("hdiutil", "create", "-volname", "Anki Agent", "-srcfolder", stage,
+                "-format", "UDZO", "-ov", dmg)
+        run("hdiutil", "verify", dmg)
         run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", stage / app.name, archive)
         if identity:
             run("codesign", "--force", "--sign", identity, "--timestamp", dmg)
@@ -107,9 +115,15 @@ def main():
         try:
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
                 stderr=subprocess.DEVNULL, text=True).strip()
+            if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip():
+                revision += "-dirty"
         except (OSError, subprocess.CalledProcessError):
             revision = None
-        manifest = {"version": VERSION, "source_revision": revision,
+        from importlib.metadata import version
+        dependencies = {line.split("==")[0]: version(line.split("==")[0])
+                        for line in (ROOT / "packaging/requirements-macos.txt").read_text().splitlines()
+                        if "==" in line}
+        manifest = {"version": VERSION, "dependencies": dependencies, "source_revision": revision,
                     "architecture": suffix, "notarized": bool(notary),
                     "smoke_test": json.loads(report.read_text()), "files": {}}
         for path in (dmg, archive):

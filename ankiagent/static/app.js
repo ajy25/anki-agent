@@ -9,8 +9,7 @@ const state = {
   query: "",
   activeTags: new Set(),   // holds full hierarchical tag strings (exact-match)
   lastReq: 0,
-  tutorMessages: [],       // current chat tab's [{role, content}] (Tutor or Organize)
-  chatStore: { tutor: [], agent: [] },   // each chat tab keeps its own conversation
+  tutorMessages: [],
   tutorPending: false,
   tutorAbort: null,        // cancels a request when its conversation is discarded
   tutorLive: null,         // partial output; only completed answers enter history
@@ -22,32 +21,20 @@ const state = {
   deep: false,             // Search mode: route through Deep AI search
   deepIntent: "",          // the intent the current Deep run is screening
   deepRefinements: [],     // user narrowing details added during clarify
+  byId: false,
+  selected: new Set(),
+  pageIds: [],
   lastIds: [],             // Anki note ids of the current result set (bulk Anki search)
 };
 
-const VALID_MODES = new Set(["fast", "tutor", "agent"]);
-// Tutor (read-only, cited answers) and Organize (prepares deck changes)
-// share the chat UI; each keeps a separate conversation.
-const isChat = (mode) => mode === "tutor" || mode === "agent";
-const CHAT_UI = {
-  tutor: {
-    title: "Tutor", endpoint: "/api/tutor",
-    placeholder: "Message the tutor…  (Enter to send, Shift+Enter for newline)",
-    emptyTitle: "Ask the tutor anything",
-    emptySub: `The tutor searches your deck and grounds its answer in real cards,
+const VALID_MODES = new Set(["fast", "tutor"]);
+const isChat = (mode) => mode === "tutor";
+const TUTOR_UI = {
+  title: "Tutor",
+  placeholder: "Message the tutor…  (Enter to send, Shift+Enter for newline)",
+  emptyTitle: "Ask the tutor anything",
+  emptySub: `The tutor searches your deck and grounds its answer in real cards,
           citing them inline — sources show on the right.`,
-  },
-  agent: {
-    title: "Organize", endpoint: "/api/agent",
-    placeholder: "Describe what to change, e.g. “move my cardiology cards to my Cardiology deck”  (Enter to send)",
-    emptyTitle: "Organize your Anki deck (experimental)",
-    emptySub: `Organize is experimental. Review every proposed change carefully.
-          Move, suspend, or unsuspend cards, e.g.
-          “move my cardiology cards to my Cardiology deck” or “in my GI deck,
-          suspend everything except GERD”. You'll see every card in a preview
-          and confirm before anything changes, and you can undo.
-          Study questions go to the Tutor tab.`,
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -62,7 +49,6 @@ async function boot() {
     state.mode = initialMode;
   }
   restoreChatHistory();
-  if (isChat(state.mode)) state.tutorMessages = state.chatStore[state.mode];
 
   bindUi();
   applyModeUi();           // apply body class + active mode button
@@ -89,9 +75,7 @@ function applyModeUi() {
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", active ? "true" : "false");
   });
-  // Both chat tabs use the chat layout (mode-tutor); mode-agent marks the organizer.
   document.body.classList.toggle("mode-tutor", isChat(state.mode));
-  document.body.classList.toggle("mode-agent", state.mode === "agent");
 }
 
 function setModel(model) {
@@ -132,6 +116,7 @@ function bindUi() {
   bindTutorSettings();
   bindImageViewer();
   bindModelPicker();
+  bindLocalSearch();
   $("#search-form").addEventListener("submit", (e) => {
     e.preventDefault();
     runCurrent();
@@ -143,6 +128,8 @@ function bindUi() {
     aiToggle.addEventListener("change", () => {
       cancelSearchRequest();
       hideSearchThinking();
+      if (state.byId) setIdMode(false);
+      invalidateResults();
       state.aiAssist = aiToggle.checked;
       // AI assist and Deep are mutually exclusive search depths.
       if (state.aiAssist && deepToggle?.checked) {
@@ -161,6 +148,8 @@ function bindUi() {
     deepToggle.addEventListener("change", () => {
       cancelSearchRequest();
       hideSearchThinking();
+      if (state.byId) setIdMode(false);
+      invalidateResults();
       state.deep = deepToggle.checked;
       if (state.deep && aiToggle?.checked) {
         aiToggle.checked = false;
@@ -187,11 +176,10 @@ function bindUi() {
       const blob = "nid:" + state.lastIds.join(",");
       try {
         await navigator.clipboard.writeText(blob);
-        const orig = copyAll.textContent;
         copyAll.textContent = `Copied ${state.lastIds.length}`;
         copyAll.classList.add("copied");
         setTimeout(() => {
-          copyAll.textContent = orig;
+          updateSelection();
           copyAll.classList.remove("copied");
         }, 1400);
       } catch { /* ignore */ }
@@ -204,14 +192,13 @@ function bindUi() {
   });
 
   $$(".mode-btn").forEach((btn) => {
-    if (!btn.dataset.mode) return;   // skip nav links
+    if (!VALID_MODES.has(btn.dataset.mode)) return;   // skip nav links
     btn.addEventListener("click", () => {
       if (btn.disabled) return;
       if (btn.dataset.mode === state.mode) return;
       if (isChat(state.mode)) cancelTutorRequest();
       else { cancelSearchRequest(); hideSearchThinking(); }
       state.mode = btn.dataset.mode;
-      if (isChat(state.mode)) state.tutorMessages = state.chatStore[state.mode];
       applyModeUi();
       if (isChat(state.mode)) {
         renderTutor();
@@ -220,12 +207,12 @@ function bindUi() {
         $("#results").innerHTML = "";
         $("#result-count").textContent = "";
         $("#result-timing").textContent = "";
-        setCopyAllIds([]);
+        resetSelection();
         hideAssistPlan();
       }
       updatePlaceholder();
       // tutor drives itself via its own composer.
-      if (!isChat(state.mode) && (state.query || state.activeTags.size)) {
+      if (!isChat(state.mode) && (state.query || state.activeTags.size || state.deck || $("#card-state").value)) {
         runCurrent();
       }
     });
@@ -253,11 +240,13 @@ function bindUi() {
         window.pywebview.api.hide();
       } else if (active === $("#q")) {
         $("#q").value = "";
+        invalidateResults();
       }
     }
   });
 
   window.addEventListener("focus", () => {
+    if (!isChat(state.mode)) loadStats();
     if ($("#image-viewer").open || $("#move-dialog")?.open || $("#tutor-settings-dialog")?.open) return;
     if (isChat(state.mode)) {
       const ti = $("#tutor-input");
@@ -298,6 +287,10 @@ async function loadStats() {
   try {
     const s = await fetch("/api/stats").then((r) => r.json());
     $("#stats").textContent = `${s.notes.toLocaleString()} notes · ${s.tags.toLocaleString()} tags`;
+    const stamp = s.snapshot_at ? new Date(s.snapshot_at).toLocaleString() : "Unknown";
+    $("#snapshot").textContent = (s.changed ? "Changes found · " : s.changed === null ? "Offline · " : "") + "Indexed " + stamp;
+    $("#snapshot").dataset.stale = String(s.changed === true);
+    $("#card-state").hidden = $("#state-label").hidden = !s.states_available;
     const deckEl = $("#deck-name");
     if (deckEl) {
       const deck = (s.deck || "").trim();
@@ -453,10 +446,99 @@ function runCurrent() {
   return runSearch();
 }
 
-async function runSearch() {
+function resetSelection() {
+  state.selected.clear();
+  state.pageIds = [];
+  setCopyAllIds([]);
+  $("#page-tools").hidden = $("#block-summary").hidden = true;
+}
+
+function invalidateResults() {
+  cancelSearchRequest();
+  resetSelection();
+  hideSearchThinking();
+  hideAssistPlan();
+  renderEmpty("Search to see matching notes.");
+}
+
+async function loadBranches() {
+  const select = $("#id-branch");
+  const previous = select.value;
+  select.disabled = true;
+  select.replaceChildren(new Option("Reading tags…", ""));
+  try {
+    const branches = await fetch("/api/id-branches").then(r => r.json());
+    select.replaceChildren(new Option(branches.length ? "Choose a tag branch…" : "No numeric tags found", ""));
+    for (const item of branches) select.add(new Option(item.tag_prefix + " (" + item.ids + ")", item.tag_prefix));
+    select.value = branches.find(b => b.tag_prefix === previous)?.tag_prefix || (branches.length === 1 ? branches[0].tag_prefix : "");
+    select.disabled = !branches.length;
+  } catch {
+    select.replaceChildren(new Option("Unable to read tags. Refresh the deck.", ""));
+  }
+}
+
+function setIdMode(enabled) {
+  state.byId = enabled;
+  $("#id-search").checked = enabled;
+  $("#id-label").classList.toggle("on", enabled);
+  $("#branch-tools").hidden = !enabled;
+  // An ID list must never turn into a model prompt on a mode switch.
+  $("#q").value = state.query = "";
+  if (enabled) {
+    state.aiAssist = state.deep = false;
+    $("#ai-assist").checked = $("#deep-search").checked = false;
+    $("#ai-assist-label").classList.remove("on");
+    $("#deep-label").classList.remove("on");
+    loadBranches();
+  }
+  invalidateResults();
+  updatePlaceholder();
+  $("#q").focus();
+}
+
+function bindLocalSearch() {
+  $("#id-search").addEventListener("change", e => setIdMode(e.target.checked));
+  $("#id-branch").addEventListener("change", invalidateResults);
+  $("#card-state").addEventListener("change", runCurrent);
+  $("#q").addEventListener("input", invalidateResults);
+  $("#q").addEventListener("paste", e => {
+    if (!state.byId) return;
+    const text = e.clipboardData?.getData("text");
+    if (!text) return;
+    e.preventDefault();
+    const input = e.target;
+    input.setRangeText(text.replace(/\s+/g, " "), input.selectionStart, input.selectionEnd, "end");
+    invalidateResults();
+  });
+  $("#refresh-index").addEventListener("click", async e => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.textContent = "Refreshing…";
+    invalidateResults();
+    try {
+      await postJson("/api/refresh", {});
+      await Promise.all([loadStats(), loadTags(), loadDecks()]);
+      if (state.byId) await loadBranches();
+      if (!isChat(state.mode) && !state.aiAssist && !state.deep) runCurrent();
+    } catch (error) {
+      $("#snapshot").textContent = "Refresh failed. " + error.message;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Refresh deck";
+    }
+  });
+}
+
+async function runSearch(offset = 0, paging = false) {
   const q = $("#q").value.trim();
   state.query = q;
 
+  if (!paging) resetSelection();
+  else {
+    state.lastIds = [];
+    $("#copy-all-ids").hidden = $("#move-to-deck").hidden = true;
+    $("#page-tools").hidden = $("#block-summary").hidden = true;
+  }
   if (state.deep) return runDeepSearch(q);
   if (state.aiAssist) return runAssistedSearch(q);
 
@@ -464,7 +546,12 @@ async function runSearch() {
   hideSearchThinking();
   hideAssistPlan();
 
-  if (!q && state.activeTags.size === 0 && !state.deck) {
+  const filter = $("#card-state").value;
+  if (state.byId && (!q || !$("#id-branch").value)) {
+    renderEmpty("Choose a tag branch and enter numeric IDs.");
+    return;
+  }
+  if (!q && state.activeTags.size === 0 && !state.deck && !filter) {
     renderEmpty("Type a query, pick a deck, or click a tag.");
     return;
   }
@@ -477,7 +564,7 @@ async function runSearch() {
   const params = new URLSearchParams({
     q,
     mode: state.mode,
-    limit: "30",
+    limit: "30", offset: String(offset), state: filter,
   });
   if (state.activeTags.size) {
     params.set("tags", Array.from(state.activeTags).join(","));
@@ -485,7 +572,18 @@ async function runSearch() {
   if (state.deck) params.set("deck", state.deck);
 
   try {
-    const res = await fetch(`/api/search?${params}`).then((r) => r.json());
+    let res;
+    if (state.byId) {
+      const ids = q.split(/[\s,;]+/).filter(Boolean);
+      if (!ids.length || ids.length > 100 || ids.some(id => !/^[0-9]{1,12}$/.test(id))) {
+        throw new Error("Enter up to 100 numeric IDs separated by spaces or commas.");
+      }
+      params.delete("q");
+      res = await postJson("/api/question-ids", {...Object.fromEntries(params), ids, tag_prefix: $("#id-branch").value});
+    } else {
+      res = await fetch("/api/search?" + params).then(r => r.json());
+      if (res.error) throw new Error(res.error);
+    }
     if (reqId !== state.lastReq) return;
     const elapsed = (performance.now() - started).toFixed(0);
     renderResults(res, elapsed);
@@ -703,6 +801,13 @@ function refreshSidebarActive() {
 function updatePlaceholder() {
   const input = $("#q");
   const help = $("#search-mode-help");
+  $("#card-state").disabled = state.aiAssist || state.deep;
+  if ($("#card-state").disabled) $("#card-state").value = "";
+  if (state.byId) {
+    input.placeholder = "Enter IDs, e.g. 123, 456, 789";
+    help.textContent = "Local lookup · Up to 100 IDs. Select the parent tag directly above the numbers.";
+    return;
+  }
   if (state.deep) {
     input.placeholder = "e.g. Gastric ulcer treatments that protect the mucosa rather than suppress acid";
     help.textContent = "Deep search finds possible matches, then AI screens short card excerpts for relevance. More AI calls; may take longer.";
@@ -740,10 +845,21 @@ function renderError(e) {
 function renderResults(res, elapsedMs) {
   const container = $("#results");
   const results = res.results || [];
-  $("#result-count").textContent =
-    `${results.length} result${results.length === 1 ? "" : "s"}`;
-  $("#result-timing").textContent = `${res.mode} · ${elapsedMs} ms`;
-  setCopyAllIds(results.map((n) => n.nid).filter(Boolean));
+  const total = res.total ?? results.length;
+  $("#result-count").textContent = total.toLocaleString() + (total === 1 ? " note" : " notes")
+    + (res.broadened ? " · Broadened to any word" : "");
+  $("#result-timing").textContent = elapsedMs + " ms";
+  const page = $("#page-tools");
+  page.hidden = !(total > res.limit);
+  if (!page.hidden) {
+    $("#page-label").textContent = (res.offset + 1) + "–" + (res.offset + results.length) + " of " + total;
+    $("#previous-page").disabled = res.offset === 0;
+    $("#next-page").disabled = res.offset + results.length >= total;
+    $("#previous-page").onclick = () => runSearch(Math.max(0, res.offset - res.limit), true);
+    $("#next-page").onclick = () => runSearch(res.offset + res.limit, true);
+  }
+  setCopyAllIds(results.map(n => n.nid).filter(Boolean));
+  renderBlock(res.block);
 
   if (!results.length) {
     container.innerHTML = `<div class="empty">No notes matched.</div>`;
@@ -881,18 +997,52 @@ async function readSearchResponse(response, reqId) {
   }
 }
 
+function renderBlock(block) {
+  const panel = $("#block-summary");
+  panel.hidden = !block;
+  if (!block) return;
+  const total = block.total;
+  const summary = [total.notes + " unique notes"];
+  if (total.cards != null) summary.push(total.cards + " cards", total.mature + " mature", total.suspended + " suspended");
+  panel.innerHTML = "<strong>" + summary.join(" · ") + "</strong>" +
+    (block.unresolved.length ? "<p>No match in current filters — " + escapeHtml(block.unresolved.join(", ")) + "</p>" : "") +
+    "<details><summary>Breakdown for " + block.groups.length + " IDs</summary>" +
+    '<div class="id-table"><table><thead><tr><th>ID</th><th>Notes</th><th>Cards</th><th>Mature</th><th>Suspended</th></tr></thead><tbody>' +
+    block.groups.map(g => "<tr>" + [g.question_id, g.notes, g.cards, g.mature, g.suspended]
+      .map(v => "<td>" + escapeHtml(String(v ?? "—")) + "</td>").join("") + "</tr>").join("") +
+    "</tbody></table></div><p>Counts include all in-scope cards of matching notes. Suspended cards can also be mature.</p></details>";
+  if (block.anki_query) {
+    const copy = document.createElement("button");
+    copy.className = "copy-all-ids";
+    copy.textContent = "Copy full block (" + total.notes + ")";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(block.anki_query);
+        copy.textContent = "Copied full block";
+      } catch { copy.textContent = "Copy failed · Try again"; }
+    };
+    panel.appendChild(copy);
+  }
+}
+
 function setCopyAllIds(ids) {
-  state.lastIds = (ids || []).filter((x) => x != null && x !== "");
+  state.pageIds = (ids || []).filter(Boolean);
+  updateSelection();
+}
+
+function updateSelection() {
+  state.lastIds = state.selected.size ? Array.from(state.selected) : state.pageIds;
+  const label = state.selected.size ? "selected" : "shown";
   const btn = $("#copy-all-ids");
   if (!btn) return;
   btn.hidden = state.lastIds.length === 0;
   btn.textContent = state.lastIds.length
-    ? `Copy Anki search (${state.lastIds.length})`
+    ? `Copy ${label} (${state.lastIds.length})`
     : "Copy Anki search";
   const move = $("#move-to-deck");
   if (move) {
     move.hidden = state.lastIds.length === 0;
-    move.textContent = state.lastIds.length ? `Move ${state.lastIds.length} to deck…` : "Move to deck…";
+    move.textContent = state.lastIds.length ? `Move ${state.lastIds.length} ${label}…` : "Move to deck…";
   }
 }
 
@@ -923,8 +1073,9 @@ function moveStatus(html, kind = "") {
   el.innerHTML = html;
 }
 
-function openMoveDialog({ nids, target = "", label = "" }) {
+function openMoveDialog({ nids, label = "" }) {
   const generation = ++moveDialogGeneration;
+  moveUi.source = state.deck;
   moveUi.nids = [...nids];
   moveUi.label = label || "";
   moveUi.previewed = "";
@@ -936,7 +1087,7 @@ function openMoveDialog({ nids, target = "", label = "" }) {
   dlg.innerHTML = `
     <div class="move-form">
       <h2>Move ${n} note${n === 1 ? "" : "s"} to a deck</h2>
-      <p class="move-sub">Every card of these notes leaves its current deck. Review history
+      <p class="move-sub">All cards of these notes within the selected deck and its subdecks move, including other card states. Review history
         and scheduling move with them, and you can undo.</p>
       <label class="move-label" for="move-target">Destination deck</label>
       <input id="move-target" list="move-deck-list" autocomplete="off" spellcheck="false"
@@ -956,7 +1107,6 @@ function openMoveDialog({ nids, target = "", label = "" }) {
       </details>
     </div>`;
   const input = $("#move-target");
-  input.value = target;
   const confirmBtn = dlg.querySelector('[data-act="confirm"]');
   input.addEventListener("input", () => {
     // Any edit invalidates the preview; the user must preview the new target.
@@ -988,8 +1138,6 @@ function openMoveDialog({ nids, target = "", label = "" }) {
   }).catch((e) => {
     if (generation === moveDialogGeneration && dlg.open) moveStatus(escapeHtml(e.message), "error");
   });
-
-  if (target) previewMove();
 }
 
 // Every card in a pending change, as compact rows (front text + image
@@ -1076,97 +1224,6 @@ function renderPreviewCard(note) {
   return row;
 }
 
-// Suspend / unsuspend proposal from Organize: fresh preview from Anki, then
-// the user confirms. Undo and history are shared with moves.
-async function openCardActionDialog(p, msg) {
-  const generation = ++moveDialogGeneration;
-  let previewId = null;
-  let busy = false;
-  const verb = p.action === "suspend" ? "Suspend" : "Unsuspend";
-  const spec = { action: p.action, deck: p.deck || "", nids: p.nids ?? null, exclude_nids: p.exclude_nids || [] };
-  const dlg = $("#move-dialog");
-  dlg.innerHTML = `
-    <div class="move-form">
-      <h2>${verb} cards${p.deck ? ` in ${escapeHtml(p.deck)}` : ""}</h2>
-      <p class="move-sub">${p.action === "suspend"
-        ? "Suspended cards stay in your deck with their history but won't show up in reviews until you unsuspend them."
-        : "Unsuspended cards return to your reviews with their history intact."} You can undo.</p>
-      <div id="move-status" class="move-status" aria-live="polite"></div>
-      <div id="move-preview" class="move-preview"></div>
-      <div id="move-cards"></div>
-      <div class="move-actions">
-        <button type="button" class="move-secondary" data-act="close">Close</button>
-        <button type="button" class="move-secondary" data-act="preview" disabled>Preview again</button>
-        <button type="button" class="move-primary" data-act="confirm" disabled>${verb} cards</button>
-      </div>
-      <details class="move-history">
-        <summary>Recent changes</summary>
-        <div id="move-history-list" class="move-history-list"></div>
-      </details>
-    </div>`;
-  const confirmBtn = dlg.querySelector('[data-act="confirm"]');
-  const previewBtn = dlg.querySelector('[data-act="preview"]');
-  const current = () => generation === moveDialogGeneration && dlg.open;
-  previewBtn.addEventListener("click", () => {
-    if (busy) return;
-    dlg.close();
-    openCardActionDialog(p, msg);
-  });
-  dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
-  dlg.querySelector(".move-history").addEventListener("toggle", (e) => { if (e.target.open) loadMoveHistory(); });
-  dlg.showModal();
-
-  moveStatus("Checking with Anki…");
-  try {
-    const r = await postJson("/api/cards/preview", spec);
-    if (!current()) return;
-    previewId = r.preview_id;
-    moveStatus("");
-    $("#move-preview").innerHTML = `
-      <p class="move-summary"><b>${r.cards_to_change}</b> card${r.cards_to_change === 1 ? "" : "s"} will be ${p.action}ed.</p>
-      ${p.except_selection ? `<p class="move-note">Keeping <b>${r.kept}</b> card${r.kept === 1 ? "" : "s"} about “${escapeHtml(p.except_selection)}”.</p>` : ""}
-      ${r.already ? `<p class="move-note">${r.already} card${r.already === 1 ? " is" : "s are"} already ${p.action}ed.</p>` : ""}`;
-    const cards = $("#move-cards");
-    if (p.except_selection) mountPreviewCards(cards, r.kept_nids || [], `Cards that stay ${p.action === "suspend" ? "active" : "suspended"} (“${p.except_selection}”)`);
-    mountPreviewCards(cards, r.change_nids || [], `Cards that will be ${p.action}ed`);
-    confirmBtn.disabled = !previewId || r.cards_to_change === 0;
-    confirmBtn.textContent = r.cards_to_change ? `${verb} ${r.cards_to_change} cards` : "Nothing to change";
-  } catch (e) {
-    if (!current()) return;
-    moveStatus(escapeHtml(e.message), "error");
-  }
-  previewBtn.disabled = false;
-
-  confirmBtn.addEventListener("click", async () => {
-    if (busy || !previewId || !current()) return;
-    busy = true;
-    const token = previewId;
-    previewId = null;
-    confirmBtn.disabled = true;
-    previewBtn.disabled = true;
-    moveStatus(`${verb === "Suspend" ? "Suspending" : "Unsuspending"} cards in Anki…`);
-    try {
-      const r = await postJson("/api/cards/apply", { ...spec, preview_id: token, label: msg?.content?.slice(0, 200) || "" });
-      if (!current()) return;
-      $("#move-preview").innerHTML = "";
-      $("#move-cards").innerHTML = "";
-      moveStatus(r.changed
-        ? `${p.action === "suspend" ? "Suspended" : "Unsuspended"} <b>${r.changed}</b> card${r.changed === 1 ? "" : "s"}.
-           <button type="button" class="move-undo" data-id="${escapeHtml(r.id)}">Undo</button>`
-        : "Nothing needed changing.", "ok");
-      $("#move-status .move-undo")?.addEventListener("click", (e) => undoMove(e.target.dataset.id));
-      if ($("#move-dialog .move-history")?.open) loadMoveHistory();
-    } catch (e) {
-      if (!current()) return;
-      moveStatus(escapeHtml(e.message), "error");
-      if ($("#move-dialog .move-history")?.open) loadMoveHistory();
-    } finally {
-      busy = false;
-      if (current()) previewBtn.disabled = false;
-    }
-  });
-}
-
 async function previewMove() {
   if (moveUi.busy) return;
   const generation = moveDialogGeneration;
@@ -1183,7 +1240,7 @@ async function previewMove() {
   moveStatus("Checking with Anki…");
   confirmBtn.disabled = true;
   try {
-    const p = await postJson("/api/move/preview", { nids: moveUi.nids, target });
+    const p = await postJson("/api/move/preview", { nids: moveUi.nids, source: moveUi.source, target });
     if (!current()) return;
     moveStatus("");
     const from = (p.from_decks || []).slice(0, 6).map((d) =>
@@ -1193,6 +1250,7 @@ async function previewMove() {
     const notes = [];
     if (!p.target_exists) notes.push(`<b>${escapeHtml(p.target)}</b> doesn't exist yet. It will be created.`);
     if (p.already_in_target) notes.push(`${p.already_in_target} card${p.already_in_target === 1 ? " is" : "s are"} already there and will be skipped.`);
+    if (p.outside_source) notes.push(p.outside_source + " cards outside the source or unavailable will be skipped.");
     if (p.missing_notes) notes.push(`${p.missing_notes} note${p.missing_notes === 1 ? " wasn't" : "s weren't"} found in Anki (deleted since indexing?).`);
     if (p.outside_index_scope) notes.push(`This deck is outside <b>${escapeHtml(p.index_scope)}</b>, the deck this app indexes. After the app re-indexes, these cards won't show in search here. To keep them searchable, choose a parent deck or the whole collection in Setup.`);
     $("#move-preview").innerHTML = `
@@ -1225,7 +1283,7 @@ async function confirmMove() {
   confirmBtn.disabled = true;
   moveStatus("Moving cards in Anki…");
   try {
-    const r = await postJson("/api/move", { nids: moveUi.nids, target, preview_id: token, label: moveUi.label });
+    const r = await postJson("/api/move", { nids: moveUi.nids, source: moveUi.source, target, preview_id: token, label: moveUi.label });
     if (!current()) return;
     moveUi.lastMoveId = r.id;
     moveUi.previewed = "";
@@ -1338,38 +1396,22 @@ function renderTutor() {
     <div class="tutor-shell" id="tutor-shell">
       <div class="tutor-main">
         <div class="tutor-toolbar">
-          <span class="tutor-title">${CHAT_UI[state.mode].title}</span>
+          <span class="tutor-title">${TUTOR_UI.title}</span>
           <div class="tutor-controls">
-            ${state.mode === "tutor" ? `
             <label for="tutor-text-size">Text size</label>
             <select id="tutor-text-size">
               <option value="0.75">Small</option><option value="1">Default</option>
               <option value="1.25">Large</option><option value="1.5">Extra large</option>
             </select>
-            ` : ""}
             <button type="button" id="tutor-open-settings">Settings</button>
             <button type="button" id="tutor-clear-chat">Clear chat</button>
           </div>
         </div>
-        ${state.mode === "agent" ? `
-        <section class="organize-connection" id="organize-connection" aria-label="Anki connection">
-          <p id="organize-connection-status" role="status" aria-live="polite">Checking Anki connection…</p>
-          <div id="organize-connection-help" hidden>
-            <p>Organize needs Anki running with the AnkiConnect add-on to move, suspend, or unsuspend cards.</p>
-            <ol>
-              <li>In Anki, open <b>Tools → Add-ons → Get Add-ons…</b></li>
-              <li>Paste <code>2055492159</code> and install <a href="https://ankiweb.net/shared/info/2055492159" target="_blank" rel="noopener noreferrer">AnkiConnect</a>.</li>
-              <li>Restart Anki and open the profile you want to organize. Leave Anki open, then check again.</li>
-            </ol>
-            <p>Already installed? Open Anki, or update AnkiConnect under Tools → Add-ons if needed. Search and Tutor work without it.</p>
-          </div>
-          <button type="button" id="organize-check-again" disabled>Checking…</button>
-        </section>` : ""}
         <div class="tutor-messages" id="tutor-messages"></div>
         <form class="tutor-composer" id="tutor-composer" autocomplete="off">
           <div class="tutor-composer-box">
             <textarea id="tutor-input" rows="1"
-                      placeholder="${escapeHtml(CHAT_UI[state.mode].placeholder)}"
+                      placeholder="${escapeHtml(TUTOR_UI.placeholder)}"
                       spellcheck="true"></textarea>
             <button type="button" class="tutor-send" id="tutor-send"></button>
           </div>
@@ -1407,14 +1449,8 @@ function renderTutor() {
   renderTutorMessages();
   $("#tutor-clear-chat").addEventListener("click", () => resetTutor());
   $("#tutor-open-settings").addEventListener("click", openTutorSettings);
-  if (state.mode === "tutor") {
-    applyTutorTextScale(readTutorTextScale());
-    $("#tutor-text-size").addEventListener("change", (event) => setTutorTextScale(event.target.value));
-  }
-  if (state.mode === "agent") {
-    $("#organize-check-again").addEventListener("click", checkOrganizeConnection);
-    checkOrganizeConnection();
-  }
+  applyTutorTextScale(readTutorTextScale());
+  $("#tutor-text-size").addEventListener("change", (event) => setTutorTextScale(event.target.value));
   input.focus();
 }
 
@@ -1433,13 +1469,8 @@ function persistChatHistory() {
     if (readClearChatOnClose()) {
       localStorage.removeItem(CHAT_HISTORY_KEY);
     } else {
-      if (isChat(state.mode)) state.chatStore[state.mode] = state.tutorMessages;
-      // Action proposals need a fresh review and must not survive a restart.
-      const history = Object.fromEntries(["tutor", "agent"].map(mode => [mode,
-        state.chatStore[mode].map(({role, content, sources, debug, thinkingOpen, stopped, error}) =>
-          ({role, content, sources, debug, thinkingOpen, stopped, error})),
-      ]));
-      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(history));
+      const tutor = state.tutorMessages.map(savedTutorMessage);
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify({ tutor }));
     }
     return true;
   } catch {
@@ -1448,16 +1479,18 @@ function persistChatHistory() {
   }
 }
 
+function savedTutorMessage({role, content, sources, debug, thinkingOpen, stopped, error}) {
+  return {role, content, sources, debug, thinkingOpen, stopped, error};
+}
+
 function restoreChatHistory() {
   if (readClearChatOnClose()) { persistChatHistory(); return; }
   try {
     const saved = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) || "{}");
-    for (const mode of ["tutor", "agent"]) {
-      if (!Array.isArray(saved?.[mode])) continue;
-      state.chatStore[mode] = saved[mode].filter(m => m &&
+    if (Array.isArray(saved?.tutor)) {
+      state.tutorMessages = saved.tutor.filter(m => m &&
         ["user", "assistant"].includes(m.role) && typeof m.content === "string")
-        .map(({role, content, sources, debug, thinkingOpen, stopped, error}) =>
-          ({role, content, sources, debug, thinkingOpen, stopped, error}));
+        .map(savedTutorMessage);
     }
   } catch { /* Ignore a damaged history file; the current chat stays usable. */ }
 }
@@ -1474,7 +1507,7 @@ function setClearChatOnClose(enabled) {
 }
 
 function handleChatWindowClose() {
-  if (readClearChatOnClose()) resetTutor({all: true});
+  if (readClearChatOnClose()) resetTutor();
   else {
     if (state.tutorPending) stopTutor();
     persistChatHistory();
@@ -1574,47 +1607,6 @@ async function saveTutorSettings(event) {
   }
 }
 
-let organizeConnectionCheck = 0;
-
-async function checkOrganizeConnection() {
-  if (state.mode !== "agent") return;
-  const banner = $("#organize-connection");
-  if (!banner) return;
-  const status = $("#organize-connection-status");
-  const help = $("#organize-connection-help");
-  const button = $("#organize-check-again");
-  const request = ++organizeConnectionCheck;
-  const current = () => request === organizeConnectionCheck && state.mode === "agent"
-    && $("#organize-connection") === banner;
-  banner.dataset.state = "checking";
-  status.textContent = "Checking Anki connection…";
-  button.hidden = false;
-  button.disabled = true;
-  button.textContent = "Checking…";
-  try {
-    const response = await fetch("/api/anki/status", {cache: "no-store"});
-    const data = await response.json();
-    if (!current()) return;
-    if (!response.ok || data.connected !== true) {
-      throw new Error(data.error || "Couldn't check the Anki connection. Make sure Anki is open, then try again.");
-    }
-    banner.dataset.state = "connected";
-    status.textContent = "Anki is connected. Organize is ready.";
-    help.hidden = true;
-    button.hidden = true;
-  } catch (error) {
-    if (!current()) return;
-    banner.dataset.state = "unavailable";
-    status.textContent = error.message || "Couldn't check the Anki connection. Please try again.";
-    help.hidden = false;
-  } finally {
-    if (current()) {
-      button.disabled = false;
-      button.textContent = "Check again";
-    }
-  }
-}
-
 function autoGrow(ta) {
   if (!ta) return;
   ta.style.height = "auto";
@@ -1640,9 +1632,7 @@ function updateComposerButton() {
   btn.disabled = !stopping && !$("#tutor-input")?.value.trim();
 }
 
-// Stop button: abort the in-flight reply but keep whatever streamed so far,
-// the way ChatGPT and Claude do. Organize only prepares proposals (nothing
-// changes in Anki until the user confirms), so stopping mid-reply is safe.
+// Stop the in-flight reply and keep whatever streamed so far.
 function stopTutor() {
   if (!state.tutorPending) return;
   const live = state.tutorLive;
@@ -1676,15 +1666,10 @@ function cancelTutorRequest() {
   state.tutorLive = null;
 }
 
-// Clear the current tab manually, or both tabs when automatic clearing is on.
-function resetTutor({ all = false } = {}) {
+function resetTutor() {
   cancelTutorRequest();
   $("#image-viewer").close();
-  if (all) state.chatStore = { tutor: [], agent: [] };
-  if (isChat(state.mode)) {
-    state.chatStore[state.mode] = [];
-    state.tutorMessages = state.chatStore[state.mode];
-  }
+  state.tutorMessages = [];
   persistChatHistory();
   if (isChat(state.mode)) {
     renderTutorMessages();
@@ -1710,9 +1695,9 @@ function renderTutorMessages() {
   if (!state.tutorMessages.length && !state.tutorPending) {
     list.innerHTML = `
       <div class="tutor-empty">
-        <div class="tutor-empty-title">${CHAT_UI[state.mode]?.emptyTitle || ""}</div>
+        <div class="tutor-empty-title">${TUTOR_UI.emptyTitle || ""}</div>
         <div class="tutor-empty-sub">
-          ${CHAT_UI[state.mode]?.emptySub || ""}
+          ${TUTOR_UI.emptySub || ""}
         </div>
       </div>
     `;
@@ -1723,7 +1708,7 @@ function renderTutorMessages() {
   for (let i = 0; i < state.tutorMessages.length; i++) {
     const m = state.tutorMessages[i];
     const isLatest = !state.tutorPending && i === lastIdx;
-    parts.push(renderTutorBubble(m.role, m.content, isLatest, m.sources, m.debug, m.thinkingOpen, i, false, m.proposals, m.stopped));
+    parts.push(renderTutorBubble(m.role, m.content, isLatest, m.sources, m.debug, m.thinkingOpen, i, false, m.stopped));
   }
   if (state.tutorPending) {
     const live = state.tutorLive;
@@ -1732,18 +1717,6 @@ function renderTutorMessages() {
   }
   list.innerHTML = parts.join("");
   wireTutorCitations(list);
-  list.querySelectorAll(".move-proposal-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const msg = state.tutorMessages[Number(btn.dataset.messageIndex)];
-      const p = msg?.proposals?.[Number(btn.dataset.proposal)];
-      if (!p) return;
-      // Label the history entry with the student's request (the turn before).
-      const request = state.tutorMessages[Number(btn.dataset.messageIndex) - 1];
-      if (p.action === "undo") runUndoProposal(p);
-      else if (p.action === "suspend" || p.action === "unsuspend") openCardActionDialog(p, request);
-      else openMoveDialog({ nids: p.nids, target: p.target, label: p.selection });
-    });
-  });
   list.querySelectorAll(".tutor-thinking").forEach((panel) => {
     const index = Number(panel.dataset.messageIndex);
     const message = state.tutorMessages[index] || state.tutorLive;
@@ -1773,7 +1746,7 @@ function renderTutorMessages() {
   }
 }
 
-function renderTutorBubble(role, content, isLatest = false, sources, debug, thinkingOpen = false, messageIndex = 0, streaming = false, proposals = [], stopped = false) {
+function renderTutorBubble(role, content, isLatest = false, sources, debug, thinkingOpen = false, messageIndex = 0, streaming = false, stopped = false) {
   let body;
   if (streaming) {
     // Incomplete Markdown and citations become interactive only on completion.
@@ -1794,86 +1767,8 @@ function renderTutorBubble(role, content, isLatest = false, sources, debug, thin
   const latestCls = isLatest ? " tutor-msg-latest" : "";
   return `
     <div class="tutor-msg ${cls}${latestCls}"${streaming ? " data-tutor-live" : ""}>
-      <div class="tutor-bubble">${role === "assistant" ? renderTutorThinking(debug, thinkingOpen, messageIndex) : ""}${body}${renderMoveProposals(proposals, messageIndex)}${stopped ? '<div class="tutor-stopped">Stopped</div>' : ""}</div>
     </div>
   `;
-}
-
-// A card move the agent prepared. The button opens the same preview/confirm
-// dialog as "Move to deck…"; nothing moves until the user confirms there.
-function describeChange(c) {
-  const cards = `<b>${Number(c.cards) || 0}</b> card${c.cards === 1 ? "" : "s"}`;
-  const what = c.action === "suspend" || c.action === "unsuspend"
-    ? `${cards} ${c.action}ed${c.target ? ` in <b>${escapeHtml(c.target)}</b>` : ""}`
-    : `${cards} moved to <b>${escapeHtml(c.target || "")}</b>`;
-  return `${what}${c.label ? `<div class="move-proposal-sel">“${escapeHtml(c.label)}”</div>` : ""}`;
-}
-
-function renderUndoProposal(p, i, messageIndex) {
-  const items = (p.changes || []).map((c) => `<li>${describeChange(c)}</li>`).join("");
-  return `
-    <div class="move-proposal move-proposal-undo">
-      <div class="move-proposal-text">
-        Undo ${p.changes.length} change${p.changes.length === 1 ? "" : "s"}:
-        <ul class="move-proposal-changes">${items}</ul>
-        ${p.result ? `<div class="move-proposal-result">${p.result}</div>` : ""}
-      </div>
-      <button type="button" class="move-primary move-proposal-btn"
-              data-message-index="${messageIndex}" data-proposal="${i}"
-              ${p.done ? "disabled" : ""}>${p.done ? "Undone" : "Review &amp; undo…"}</button>
-    </div>`;
-}
-
-// Undo the changes an Organize proposal names, newest first, after the
-// student confirms. Uses the same undo endpoint as the move history.
-async function runUndoProposal(p) {
-  if (p.done || p.running) return;
-  const list = (p.changes || []).map((c) => "• " + (c.action === "move" || !c.action
-    ? `${c.cards} cards moved to ${c.target}` : `${c.cards} cards ${c.action}ed${c.target ? ` in ${c.target}` : ""}`)).join("\n");
-  if (!window.confirm(`Undo these changes in Anki?\n\n${list}`)) return;
-  p.running = true;
-  p.result = "Undoing…";
-  renderTutorMessages();
-  const lines = [];
-  let failed = false;
-  for (const c of p.changes || []) {
-    try {
-      const r = await postJson(`/api/moves/${encodeURIComponent(c.id)}/undo`, {});
-      const skipped = r.skipped ? ` (${r.skipped} left alone: changed again since)` : "";
-      lines.push(`Undone: ${r.restored} card${r.restored === 1 ? "" : "s"} restored${skipped}.`);
-    } catch (e) {
-      failed = true;
-      lines.push(`Couldn't undo one change: ${escapeHtml(e.message)}`);
-    }
-  }
-  p.running = false;
-  p.done = !failed;
-  p.result = lines.join("<br>");
-  loadDecks();
-  renderTutorMessages();
-}
-
-function renderMoveProposals(proposals, messageIndex) {
-  if (!proposals?.length) return "";
-  return proposals.map((p, i) => p.action === "undo" ? renderUndoProposal(p, i, messageIndex)
-    : (p.action === "suspend" || p.action === "unsuspend") ? `
-    <div class="move-proposal">
-      <div class="move-proposal-text">
-        ${p.action === "suspend" ? "Suspend" : "Unsuspend"} <b>${p.count}</b> card${p.count === 1 ? "" : "s"}${p.deck ? ` in <b>${escapeHtml(p.deck)}</b>` : ""}
-        ${p.except_selection ? `<div class="move-proposal-sel">Keeping ${p.kept} card${p.kept === 1 ? "" : "s"} about “${escapeHtml(p.except_selection)}”</div>` : ""}
-        ${p.selection ? `<div class="move-proposal-sel">${escapeHtml(p.selection)}</div>` : ""}
-      </div>
-      <button type="button" class="move-primary move-proposal-btn"
-              data-message-index="${messageIndex}" data-proposal="${i}">Review &amp; ${p.action}…</button>
-    </div>` : `
-    <div class="move-proposal">
-      <div class="move-proposal-text">
-        <b>${p.count}</b> note${p.count === 1 ? "" : "s"} → <b>${escapeHtml(p.target)}</b>${p.target_exists ? "" : ' <span class="move-proposal-new">new deck</span>'}
-        <div class="move-proposal-sel">${escapeHtml(p.selection)}</div>
-      </div>
-      <button type="button" class="move-primary move-proposal-btn"
-              data-message-index="${messageIndex}" data-proposal="${i}">Review &amp; move…</button>
-    </div>`).join("");
 }
 
 function renderTutorThinking(debug, open = false, messageIndex = 0) {
@@ -2101,16 +1996,15 @@ async function submitTutor() {
   renderTutorMessages();
 
   const reqId = ++state.lastReq;
-  const chatMode = state.mode;              // Tutor or Organize
   const controller = new AbortController();
   state.tutorAbort = controller;
   let renderTimer = null;
   const renderProgress = (event) => {
-    if (reqId !== state.lastReq || state.mode !== chatMode) return;
+    if (reqId !== state.lastReq || state.mode !== "tutor") return;
     applyTutorEvent(event);
     if (renderTimer === null) renderTimer = setTimeout(() => {
       renderTimer = null;
-      if (reqId === state.lastReq && state.mode === chatMode) renderTutorProgress();
+      if (reqId === state.lastReq && state.mode === "tutor") renderTutorProgress();
     }, 50);
   };
   // Only conversation text belongs in the next model request. UI errors and
@@ -2119,7 +2013,7 @@ async function submitTutor() {
     .filter((m) => !m.error)
     .map(({ role, content }) => ({ role, content }));
   try {
-    const res = await fetch(CHAT_UI[chatMode].endpoint, {
+    const res = await fetch("/api/tutor", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
@@ -2127,7 +2021,7 @@ async function submitTutor() {
     });
     const data = res.headers?.get("content-type")?.includes("text/event-stream")
       ? await readTutorStream(res, renderProgress) : await res.json();
-    if (reqId !== state.lastReq || state.mode !== chatMode) return;
+    if (reqId !== state.lastReq || state.mode !== "tutor") return;
     clearTimeout(renderTimer);
     state.tutorPending = false;
     const thinkingOpen = state.tutorLive?.thinkingOpen;
@@ -2148,7 +2042,6 @@ async function submitTutor() {
         role: "assistant",
         content: data.answer || "(no response)",
         sources: data.sources || [],
-        proposals: data.proposals || [],
         debug: data.debug,
         thinkingOpen,
       });
@@ -2156,7 +2049,7 @@ async function submitTutor() {
     renderTutorMessages();
     input.focus();
   } catch (e) {
-    if (reqId !== state.lastReq || state.mode !== chatMode || e.name === "AbortError") return;
+    if (reqId !== state.lastReq || state.mode !== "tutor" || e.name === "AbortError") return;
     state.tutorPending = false;
     const debug = state.tutorLive?.debug;
     if (debug) debug.streaming = false;
@@ -2295,6 +2188,32 @@ function renderNote(note, opts = {}) {
     ${extrasBlock}
   `;
 
+  if (note.nid && !opts.inDialog && !opts.refLabel) {
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "note-select";
+    check.checked = state.selected.has(note.nid);
+    check.setAttribute("aria-label", "Select note " + note.nid);
+    check.onchange = () => {
+      if (check.checked) state.selected.add(note.nid);
+      else state.selected.delete(note.nid);
+      updateSelection();
+    };
+    el.querySelector(".guid-wrap").prepend(check);
+  }
+  if (note.states && Object.keys(note.states).length) {
+    const badges = document.createElement("div");
+    badges.className = "note-states";
+    badges.title = "Cards in the indexed snapshot. Suspended and buried can overlap learning stages.";
+    for (const [name, count] of Object.entries(note.states)) {
+      const badge = document.createElement("span");
+      badge.className = "state-badge";
+      badge.dataset.state = name;
+      badge.textContent = (count > 1 ? count + " " : "") + name[0].toUpperCase() + name.slice(1);
+      badges.appendChild(badge);
+    }
+    el.querySelector(".note-header").after(badges);
+  }
   el.querySelectorAll(".note-front img, .note-back img, .note-extras img").forEach((img) => {
     img.classList.add("note-image-expandable");
     img.tabIndex = 0;

@@ -9,6 +9,7 @@ unless --force is passed.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -159,7 +160,7 @@ def needs_rebuild(
     if deck_mtime > db_mtime:
         return True
     try:
-        with sqlite3.connect(db_path) as con:
+        with closing(sqlite3.connect(db_path)) as con:
             (count,) = con.execute("SELECT COUNT(*) FROM notes").fetchone()
             if count == 0:
                 return True

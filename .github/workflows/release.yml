@@ -3,12 +3,18 @@ name: Mac release draft
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Draft version matching VERSION on main (for example v1.5.0)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -22,8 +28,13 @@ jobs:
           persist-credentials: false
       - name: Match tag to VERSION
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 packaging/release_checks.py --tag "$RELEASE_TAG"
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Run manual release drafts from main."
+            exit 1
+          fi
+          python3 packaging/release_checks.py --tag "$RELEASE_TAG"
 
   verify-and-build:
     needs: version
@@ -46,17 +57,30 @@ jobs:
           path: dist
       - name: Verify downloaded release assets
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           SOURCE_REVISION: ${{ github.sha }}
         run: python3 packaging/release_checks.py --tag "$RELEASE_TAG" --artifacts dist --revision "$SOURCE_REVISION"
       - name: Create draft with verified assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: >-
-          gh release create "$RELEASE_TAG"
-          dist/*.dmg dist/*.zip dist/*.json
-          --verify-tag --draft --prerelease
-          --title "Anki Agent $RELEASE_TAG — Mac preview"
-          --notes-file packaging/RELEASE_NOTES.md
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          target=(--verify-tag)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > "$RUNNER_TEMP/tags"
+            if grep -Fxq "$RELEASE_TAG" "$RUNNER_TEMP/tags"; then
+              echo "::error::This tag already exists. Use the original tagged workflow."
+              exit 1
+            fi
+            target=(--target "$GITHUB_SHA")
+          fi
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "$RELEASE_TAG" "$RUNNER_TEMP/releases"; then
+            echo "::error::A release or draft already exists for $RELEASE_TAG."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/*.dmg dist/*.zip dist/*.json \
+            "${target[@]}" --draft --prerelease \
+            --title "Anki Agent $RELEASE_TAG — Mac preview" \
+            --notes-file packaging/RELEASE_NOTES.md

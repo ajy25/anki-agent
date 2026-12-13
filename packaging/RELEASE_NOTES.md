@@ -1,27 +1,27 @@
-# Anki Agent 1.4.0 — Mac preview
+# Anki Agent 1.5.0 — Mac preview
 
-Download the **.dmg**, open it, and drag **Anki Agent** into **Applications**. Open the app, add a Groq key, an OpenRouter key, or both, then select your Anki profile and deck.
+Find the notes for a block of IDs, see what you have already studied, and copy a single search into Anki.
+
+**Install on Apple silicon** — Download the `.dmg` under Assets, open it and drag **Anki Agent** into **Applications**. The app ZIP is an alternative. GitHub’s source archives contain code only. [First-open instructions](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md)
 
 ## What’s new
 
-- OpenRouter models: **GPT-6 Luna**, **Gemini 3.8 Flash**, and **Gemini 3.5 Flash Lite**. The model dropdown includes choices from whichever services you connect.
-- **Experimental Organize:** manage cards with preview, confirmation, and undo through AnkiConnect, including moving an entire search result set.
-- Tutor text size and instruction settings, reliable Clear chat, and an option to clear chat history when the app closes or opens.
-- Clearer AI assist and Deep search explanations in the app and documentation.
-- Keys saved in a local, account-restricted `.env` file, without Keychain prompts.
-- Fixes for failed tutor tool calls and protections that bind Organize actions to the active profile and reviewed cards.
+- Choose **Question IDs** in Search to match numeric tags in a branch of your own collection. Copy an entire block as one Anki search.
+- Filter by card state, check individual notes across pages and refresh the index after syncing. Search and Tutor now apply deck filters before limiting results.
+- Search and Tutor are the two desktop tabs. We retired Organize. Manual moves stay within the selected source, with preview and undo available through AnkiConnect.
+- The separate [MCP server](https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md) now supports tag-based block statistics, maturity by topic and high-lapse cards. It requires no AnkiConnect. Reconnect after updating and use `tag_prefix` for ID lookups.
 
-For low-cost everyday studying, start with **GPT-6 Luna on OpenRouter** or **GPT-OSS 120B on Groq**. [Compare all model prices](https://github.com/ajy25/anki-agent#models-and-pricing).
+## Try it
 
-## Updating from 1.3.1
+If your notes have tags such as `Practice::SetA::123`, choose **Search → Question IDs**, select `Practice::SetA`, and enter `123`. Up to 100 IDs can be searched at once. The lookup uses your own tags and makes no model request.
 
-Quit the app before replacing it. If Setup asks for your Groq key, paste it once and save; the app no longer reads Keychain. Existing app-managed `.env` keys and deck preferences are retained. Add an OpenRouter key if you want its models as well.
+## Updating from 1.4.0
+
+Quit the old app, open the disk image or extract the ZIP, and drag Anki Agent into Applications. Replace the previous copy and reopen. Your saved keys and preferences live outside the app bundle.
 
 ## Mac compatibility
 
-Apple silicon (`arm64`). Local builds and live model requests were checked on **macOS 26.6.2**. This preview has an ad-hoc signature and is not notarized by Apple; follow the [Mac setup guide](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md) if macOS blocks the first open.
-
-The ZIP is an alternative app download. The JSON manifest records the source revision, architecture, smoke checks, and installer checksums.
+Apple silicon only. The local preview passed packaged headless checks on macOS 26.6.2. It has an ad-hoc signature and has not been notarized by Apple. See the [Mac setup guide](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md) for first-open instructions.
 
 [Setup guide](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md) · [Search guide](https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md) · [Full changelog](https://github.com/ajy25/anki-agent/blob/main/CHANGELOG.md)
 

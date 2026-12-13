@@ -2,11 +2,16 @@
 
 [![CI](https://github.com/ajy25/anki-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ajy25/anki-agent/actions/workflows/ci.yml)
 
-Find relevant cards, ask questions about what you are studying, and follow the tutor's citations back to your Anki deck.
+Search your Anki notes, ask a tutor that cites your cards, or connect your collection to an assistant through MCP.
 
-**[Watch the demo and download the app](https://ajy25.github.io/anki-agent/)** · **[Mac setup guide](docs/MAC_SETUP.md)** · **[Install the MCP server](docs/MCP.md)**
+| How you want to study | Start here |
+| --- | --- |
+| Find cards and ask follow-up questions in a Mac window | [Get the Apple silicon preview](https://ajy25.github.io/anki-agent/#download) · [Mac setup](docs/MAC_SETUP.md) |
+| Search by tag, check maturity or review a block of IDs in your own chat | [Install the local MCP server](docs/MCP.md). It runs independently of the Mac app. |
 
-## Get started
+[Watch the demo](https://ajy25.github.io/anki-agent/#demo) · [Search guide](docs/SEARCH.md) · [Changelog](CHANGELOG.md)
+
+## Get started with the Mac app
 
 You need **Anki on your Mac**, a synced deck, an internet connection, and an API key from **[Groq](https://console.groq.com/keys)** or **[OpenRouter](https://openrouter.ai/settings/keys)**. An API key connects the app to an AI service using your own account.
 
@@ -16,53 +21,62 @@ You need **Anki on your Mac**, a synced deck, an internet connection, and an API
 4. **Save & open deck.** Leave the window open while the app prepares your cards.
 5. **Choose a model and ask a question.** The **AI model** menu shows models from the services you have connected. With both keys saved, you can switch between Groq and OpenRouter directly in this menu.
 
-**Download:** [Anki Agent 1.4.0 for Mac](https://github.com/ajy25/anki-agent/releases/download/v1.4.0/Anki-Agent-1.4.0-macOS-arm64-preview.dmg). This preview includes Groq and OpenRouter, the two-key setup, and the features described below.
+[Check the current Mac download and version](https://ajy25.github.io/anki-agent/#download). Question IDs, card state filters, multi-selection and **Refresh deck** require 1.5.0 or later. In 1.5.0, Search and Tutor replace the previous three-tab layout. You can still preview manual moves and undo earlier changes from Search.
 
 If macOS blocks the app or your deck is missing, follow the [Mac setup guide](docs/MAC_SETUP.md).
 
 ## Install the MCP server
 
-Connect your collection to an MCP-compatible assistant for note search, UWorld
-question-ID lookup, image inspection, and maturity statistics. The MCP server
-reads local snapshots and works with Anki closed. No AnkiConnect add-on or
-model-provider API key is required.
+Search your notes by numeric tag IDs or topic, inspect images, and check card
+maturity from your assistant. Anki can stay closed. You only need a synced local
+collection, Python 3.12+ (or Python 3 with [uv](https://docs.astral.sh/uv/)),
+and a client that runs local MCP servers. No AnkiConnect, desktop Anki Agent
+download, or model API key is required.
 
-Install from source with Git and **Python 3.12 or newer**:
+**For Codex with the CLI installed**, run these commands in Terminal. If you're
+already in this repository, run only the last line.
 
 ```sh
 git clone https://github.com/ajy25/anki-agent.git
 cd anki-agent
-python3.12 -m venv .venv-mcp
-.venv-mcp/bin/python -m pip install -r requirements-mcp.txt
+python3 install_mcp.py --codex
 ```
 
-Verify your collection path and build the index. On macOS, replace `User 1` with
-your Anki profile name:
+**For other local clients**, run `python3 install_mcp.py` without `--codex` and
+merge the printed JSON into your client's MCP settings.
 
-```sh
-.venv-mcp/bin/python run_mcp.py --status \
-  --collection "$HOME/Library/Application Support/Anki2/User 1/collection.anki2"
-```
+Setup finds your profile, installs the server in a private environment, and
+checks the connection. Confirm the note count and deck scope. Reconnect or open
+a new session and ask **“How many mature Anki cards do I have, excluding suspended
+cards?”**
 
-Then register the server in your assistant's local MCP configuration using the
-absolute Python and script paths. See the **[full installation guide](docs/MCP.md)**
-for the configuration JSON, deck selection, refreshing snapshots, and troubleshooting.
-This source install provides the MCP server separately from the desktop download.
+You can also ask “How much did I review this week?” or “Preview sorting my
+cards by topic tag and leave my priority deck alone.” The default server
+is read-only. [Enable tag-based deck moves](docs/MCP.md#organize-cards-by-tag)
+for confirmed changes, backups and undo. See the [MCP guide](docs/MCP.md)
+for profile selection, upgrades and troubleshooting.
+
+**Upgrading an existing MCP installation?** Update the checkout and reconnect your client. Ask it to discover numeric tag branches with `browse_tags(id_branches=true)`. ID lookups now use the exact `tag_prefix` from your collection.
 
 ## Study with your deck
+
+In **1.5.0**, open **Search → Question IDs**, select a branch from your local tags and enter up to 100 numeric IDs. For a note tagged `Practice::SetA::123`, choose `Practice::SetA` and enter `123`. Use **Copy full block** to get one deduplicated Anki search. The desktop lookup works locally with any compatible tag hierarchy. No decks, questions or third-party mappings are included.
+
+Use only material you have permission to process. The assistant and AI features can receive note content. Local keyword and ID searches make no model calls.
 
 - **Search:** use keywords when you know a term. **AI assist** turns a description into a keyword-and-tag search. **Deep search** adds an AI review of short excerpts from the cards it finds, keeping those judged relevant. [See how the search options work](docs/SEARCH.md).
 - **Tutor:** ask a question about your cards, then ask follow-up questions in the same conversation. Replies appear as they are generated. Click a citation such as **[1]** to inspect the supporting card.
 - **Thinking:** expand this panel to see search activity and any reasoning text returned by the model. Availability varies by model.
-- **Organize (experimental):** request a change such as “move my cardiology cards to my Cardiology deck.” Review the affected cards and confirm before anything changes. Moves and suspend/unsuspend actions require Anki to be open with [AnkiConnect](https://ankiweb.net/shared/info/2055492159) installed. Changes can be undone.
-- **Clear chat:** use **Clear chat** in Tutor or Organize. Tutor settings also let you clear chat history when the app closes or opens.
+- **Move to deck** lets you move cards for the checked notes or the displayed results. Only cards inside the source deck and its subdecks move. Choose the destination yourself, preview the cards and confirm. Open **Recent changes** in the same dialog to undo a move. This optional desktop feature requires Anki to be open with [AnkiConnect](https://ankiweb.net/shared/info/2055492159) installed.
+- **Clear chat** starts a new Tutor conversation. Tutor settings let you choose whether to keep your chat between launches.
 - **Adjust your experience:** change text size or tutor instructions in Tutor settings. Return to **Setup** to add or replace a key or choose another deck. Leave a saved key's field blank to keep it.
 
 ## Which search option should I use?
 
 | Option | Example request | What it does |
 | --- | --- | --- |
-| Keyword search — both AI options off | `sucralfate` | Matches words and tags locally, without an AI call. |
+| Question IDs (1.5.0) | `123, 456` under `Practice::SetA` | Finds numeric tags under that exact branch and reports any missing IDs. |
+| Keyword search — all options off | `sucralfate` | Matches words and tags locally, without an AI call. |
 | AI assist | “Find cards about drugs that protect gastric ulcers.” | Explores deck tags and tries keywords, then returns cards matching the search it builds. |
 | Deep search | “Gastric ulcer treatments that protect the mucosa rather than suppress acid.” | Finds possible matches, screens short card excerpts for relevance, and gives a reason for each card kept. |
 
@@ -90,7 +104,7 @@ Connect either service or both. The model dropdown shows only the models availab
 
 ## Your cards and data
 
-Search and Tutor read your deck without changing it. Organize changes cards only after you confirm a preview, through AnkiConnect. AI requests send your question, conversation context, and relevant card text to the service for your selected model; OpenRouter forwards requests to its model providers. Check answers against the cited cards and your course materials.
+Searching and chatting with Tutor leave your deck unchanged. Desktop changes require a manual move or undo through AnkiConnect. AI requests send your question, conversation context, and relevant card text to the service for your selected model; OpenRouter forwards requests to its model providers. Check answers against the cited cards and your course materials.
 
 API keys are saved in a local `.env` file in `~/Library/Application Support/Anki Agent/`, restricted to your Mac account. They are stored separately from the app and retained when you update it.
 

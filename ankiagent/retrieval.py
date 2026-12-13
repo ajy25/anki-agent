@@ -10,12 +10,13 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 import json
 from pathlib import Path
-import re
 import sqlite3
+import sys
+import threading
 from typing import Any
 
 from . import search
-from .parse import html_to_text
+from .parse import html_to_text, looks_like_anki_collection
 
 
 def bounded(value: int, low: int, high: int, name: str) -> int:
@@ -64,23 +65,65 @@ class _Images(HTMLParser):
 
 
 class RetrievalService:
-    def __init__(self, db_path: Path, collection_path: Path):
+    def __init__(self, db_path: Path, collection_path: Path, *,
+                 deck_scope: str | None = None, rebuild: bool = False):
         self.db_path = Path(db_path)
         self.collection_path = Path(collection_path)
+        # None denotes a caller-managed index. The MCP server supplies a scope,
+        # including "" for the whole collection.
+        self.deck_scope = deck_scope
+        self._rebuild = rebuild
+        self._ready = False
+        self.edits_enabled = False
+        self._lock = threading.Lock()
+
+    def _prepare(self, refresh: bool):
+        from . import ingest
+        with self._lock:
+            if self._ready and not refresh:
+                return
+            source = self.collection_path
+            if source.resolve() == self.db_path.resolve():
+                raise ValueError("Choose a separate --cache-dir outside the Anki collection.")
+            if source.is_file():
+                if self.deck_scope and not looks_like_anki_collection(source):
+                    raise ValueError("Deck restrictions require a native collection. TSV files have no deck membership.")
+                if self._rebuild or ingest.needs_rebuild(self.db_path, source, self.deck_scope):
+                    if source.suffix.lower() == ".anki2" and not looks_like_anki_collection(source):
+                        raise ValueError("Invalid collection.anki2. Open Anki and sync the selected profile.")
+                    result = ingest.build(source, self.db_path, self.deck_scope or None)
+                    count = result["notes"]
+                    print(f"Indexed {count:,} {'note' if count == 1 else 'notes'} for MCP.", file=sys.stderr)
+            elif self._rebuild or refresh or not self.db_path.is_file():
+                raise ValueError(f"Collection unavailable at {source}. Check --profile or --collection.")
+            self._ready = True
+            self._rebuild = False
 
     @contextmanager
-    def connect(self):
+    def connect(self, *, refresh: bool = False):
+        # Allow MCP initialization and tool discovery before a large index build.
+        if self.deck_scope is not None:
+            self._prepare(refresh)
         con = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only=ON")
         try:
+            if self.deck_scope is not None:
+                from .ingest import SCHEMA_VERSION
+                # Another server may have replaced a shared cache since startup.
+                meta = dict(con.execute("SELECT key,value FROM meta"))
+                if (meta.get("deck_path") != str(self.collection_path)
+                        or (meta.get("deck_name") or "") != self.deck_scope
+                        or meta.get("schema_version") != SCHEMA_VERSION):
+                    raise ValueError("Index belongs to another collection, deck or version. "
+                                     "Use a separate --cache-dir and reconnect with the source available.")
             yield con
         finally:
             con.close()
 
-    def status(self) -> dict[str, Any]:
+    def status(self, refresh: bool = False) -> dict[str, Any]:
         from .ingest import SCHEMA_VERSION, source_signature
-        with self.connect() as con:
+        with self.connect(refresh=refresh) as con:
             meta = dict(con.execute("SELECT key,value FROM meta"))
             notes = con.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
         source_exists = self.collection_path.is_file()
@@ -91,10 +134,10 @@ class RetrievalService:
                 "source_available": source_exists,
                 "source_changed": (json.loads(meta.get("source_signature") or "{}") !=
                                    source_signature(self.collection_path)) if source_exists else None,
-                "collection_writes": False, "semantic_search": False,
+                "collection_writes": self.edits_enabled, "semantic_search": False,
                 "snapshot_at": meta.get("snapshot_at"),
                 "card_states_available": meta.get("card_states_available") == "1",
-                "refresh": "Restart the server with --rebuild after syncing or changing your collection.",
+                "refresh": "Call collection_status with refresh=true after syncing or studying.",
                 "limitations": ["Question tags are mappings, not question text or proof of complete coverage.",
                                 "Image-only contents require image inspection; text search does not run OCR."]}
 
@@ -148,10 +191,21 @@ class RetrievalService:
                 "score_meaning": "Lower BM25 is better; this is not a relevance probability."}
 
     def browse_tags(self, contains: str = "", prefix: str | None = None,
-                    deck: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+                    deck: str = "", limit: int = 50, offset: int = 0,
+                    id_branches: bool = False) -> dict[str, Any]:
         bounded(limit, 1, 100, "limit")
         bounded(offset, 0, 100000, "offset")
         # Fetch names/counts only; never send the full tag tree to the model.
+        if id_branches:
+            from .study import branches
+            with self.connect() as con:
+                items = branches(con, deck)
+            parent = (prefix or "").rstrip(":").casefold()
+            items = [item for item in items
+                     if contains.casefold() in item["tag_prefix"].casefold()
+                     and (not parent or (item["tag_prefix"].casefold() + "::").startswith(parent + "::"))]
+            return {"tags": items[offset:offset + limit], "total": len(items),
+                    "next_offset": offset + limit if offset + limit < len(items) else None}
         scope, params = _scope(deck)
         clauses = [scope] if scope else []
         if contains:
@@ -189,35 +243,16 @@ class RetrievalService:
         return {"tags": items[offset:offset + limit], "total": total,
                 "next_offset": offset + limit if offset + limit < total else None}
 
-    def lookup_question_ids(self, question_ids: list[str], exam: str, bank: str = "step",
-                            deck: str = "", limit: int = 20, offset: int = 0) -> dict[str, Any]:
-        ids = strings(question_ids, "question_ids", 100)
-        if any(not re.fullmatch(r"[0-9]{1,9}", q) for q in ids):
-            raise ValueError("Question IDs must be numeric strings, without prefixes or punctuation.")
-        if exam not in ("step1", "step2", "step3") or bank not in ("step", "comlex"):
-            raise ValueError("Specify exam step1/step2/step3 and bank step/comlex.")
-        ids = list(dict.fromkeys(str(int(q)) for q in ids))
+    def lookup_question_ids(self, question_ids: list[str], tag_prefix: str,
+                            deck: str = "", limit: int = 20, offset: int = 0,
+                            summary_only: bool = False) -> dict[str, Any]:
+        from .study import id_tags
         bounded(limit, 1, 50, "limit")
         bounded(offset, 0, 100000, "offset")
-        mapping = {q: [] for q in ids}
         groups = []
+        all_notes = {}
         with self.connect() as con:
-            for row in con.execute("SELECT tag FROM tags WHERE lower(tag) LIKE '%uworld%'"):
-                tag = row["tag"]
-                parts = tag.split("::")
-                root = re.search(r"step[_ ]?([123])(?:_|$)", parts[0], re.I)
-                if not root or f"step{root[1]}" != exam:
-                    continue
-                for pos, part in enumerate(parts):
-                    if part.lstrip("#").lower() != "uworld":
-                        continue
-                    tail = parts[pos + 1:]
-                    actual_bank = tail[0].lower() if len(tail) == 2 else "step" if len(tail) == 1 else None
-                    if actual_bank != bank or not tail or not tail[-1].isdigit():
-                        continue
-                    qid = str(int(tail[-1]))
-                    if qid in mapping:
-                        mapping[qid].append(tag)
+            mapping = id_tags(con, question_ids, tag_prefix)
             scope, scope_params = _scope(deck)
             for qid, tags in mapping.items():
                 matches, total = [], 0
@@ -228,19 +263,31 @@ class RetrievalService:
                         where += " AND " + scope
                         params += scope_params
                     base = "FROM notes n JOIN note_tags t ON t.guid=n.guid WHERE " + where
-                    total = con.execute("SELECT COUNT(DISTINCT n.guid) " + base, params).fetchone()[0]
-                    guids = [r[0] for r in con.execute("SELECT DISTINCT n.guid " + base +
-                             " ORDER BY n.guid LIMIT ? OFFSET ?", [*params, limit, offset])]
-                    full = search._hydrate(con, guids)
-                    matches = [{**_summary(full[g]), "match_type": "exact_question_tag",
-                                "matched_tags": [t for t in tags if t in full[g]["tags"]]} for g in guids]
-                groups.append({"question_id": qid, "exam": exam, "bank": bank,
-                               "status": "matched" if total else "unresolved",
-                               "matched_tags": tags, "total": total, "notes": matches,
-                               "next_offset": offset + limit if offset + limit < total else None})
-        return {"unit": "note", "groups": groups,
-                "unresolved": [g["question_id"] for g in groups if g["status"] == "unresolved"],
-                "guidance": "Tags do not supply question text. For unresolved IDs, ask for the question or learning objective."}
+                    if summary_only:
+                        found = dict(con.execute("SELECT DISTINCT n.guid,n.nid " + base, params))
+                        all_notes.update(found)
+                        total = len(found)
+                    else:
+                        total = con.execute("SELECT COUNT(DISTINCT n.guid) " + base, params).fetchone()[0]
+                        guids = [r[0] for r in con.execute("SELECT DISTINCT n.guid " + base +
+                                 " ORDER BY n.guid LIMIT ? OFFSET ?", [*params, limit, offset])]
+                        full = search._hydrate(con, guids)
+                        matches = [{**_summary(full[g]), "match_type": "exact_question_tag",
+                                    "matched_tags": [t for t in tags if t in full[g]["tags"]]} for g in guids]
+                group = {"question_id": qid, "tag_prefix": tag_prefix,
+                         "status": "matched" if total else "unresolved",
+                         "matched_tags": tags, "total": total}
+                if not summary_only:
+                    group.update(notes=matches, next_offset=offset + limit if offset + limit < total else None)
+                groups.append(group)
+        result = {"unit": "note", "groups": groups,
+                  "unresolved": [g["question_id"] for g in groups if g["status"] == "unresolved"],
+                  "guidance": "Tags do not supply question text. For unresolved IDs, ask for a learning objective in the student’s own words."}
+        if summary_only:
+            nids = sorted(set(all_notes.values()))
+            result.update(unique_notes=len(all_notes),
+                          anki_query="nid:" + ",".join(map(str, nids)) if nids and all(nids) else None)
+        return result
 
     def get_notes(self, guids: list[str], include_html: bool = False) -> dict[str, Any]:
         guids = strings(guids, "guids", 20)
@@ -286,7 +333,7 @@ class RetrievalService:
                 "missing_guids": [g for g in guids if g not in notes],
                 "state_source": "collection_snapshot", "snapshot_at": meta.get("snapshot_at"),
                 "deck_scope": meta.get("deck_name") or "",
-                "guidance": "Card state is from the indexed snapshot, not live. Restart with --rebuild to refresh."
+                "guidance": "Snapshot card state. Call collection_status with refresh=true to update."
                             if available else "This source has no scheduling data. Index a collection.anki2 to include card state."}
 
     def collection_stats(self, deck: str = "", tag_prefixes: list[str] | None = None,
@@ -351,4 +398,4 @@ class RetrievalService:
                     "scope": "Counts individual cards, including sibling clozes. Tag prefixes are ORed, on whole tag levels. Suspended and buried cards are included unless filtered out.",
                     "activity_counters": "Sums of stored repetitions/lapses on the selected existing cards; not calendar review history or retention.",
                     "maturity": "Scheduled-interval classification, not FSRS stability or a guarantee of remembering the card."},
-                "guidance": "Snapshot statistics only. Rebuild to refresh. Daily reviews, streaks, study time, and retention require review-history indexing, which is not included."}
+                "guidance": "Call collection_status with refresh=true to update. Use review_history for calendar answers, recorded minutes and review pass rates."}

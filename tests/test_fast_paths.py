@@ -1,4 +1,4 @@
-"""Faster card moves: the direct tag shortcut, and failing fast on rate limits.
+"""Tag matching and failing fast on rate limits.
 
 Uses an in-memory search index and fake LLM clients; nothing touches Anki
 or the network.
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 with patch.dict(os.environ, {"DECK_PATH": "/unused/collection.anki2", "DECK_NAME": ""}):
-    from ankiagent import anki_connect, ingest, llm, search
+    from ankiagent import ingest, llm, search
 with patch.object(ingest, "ensure_built", return_value=None):
     app_module = importlib.import_module("ankiagent.app")
 
@@ -96,45 +96,6 @@ class DirectTagSelectionTests(IndexBase):
         self.con.execute("UPDATE note_decks SET deck = 'Mixed' WHERE guid IN ('a', 'g')")
         self.assertIsNone(llm.direct_tag_selection("Boards and Beyond anatomy", context_deck="Mixed"))
 
-    def test_short_topic_rule_for_the_keyword_add_on(self):
-        self.assertTrue(llm._is_short_topic("GERD"))
-        self.assertTrue(llm._is_short_topic("liver disease"))
-        self.assertFalse(llm._is_short_topic("anatomy section for boards and beyond"))
-        self.assertFalse(llm._is_short_topic("cards about portal hypertension and varices bleeding"))
-
-    def test_propose_move_uses_the_tag_without_model_calls(self):
-        fake = SimpleNamespace(calls=[])
-
-        def invoke(action, **params):
-            fake.calls.append(action)
-            return {"version": 6, "deckNames": ["Default", "Study Deck::GI"]}[action]
-
-        events = []
-        with patch.object(anki_connect, "invoke", side_effect=invoke), \
-                patch.object(llm, "assisted_search", side_effect=AssertionError("no model")):
-            s = llm.AgentSession("move B&B GI anatomy to GI", tools=llm.AGENT_ORGANIZER_TOOLS)
-            s._on_event = events.append
-            out = s._dispatch("propose_move", {"selection": "Boards and Beyond GI anatomy",
-                                               "target_deck": "GI"})
-        self.assertEqual(out["notes_matched"], 3)
-        self.assertEqual(out["target_deck"], "Study Deck::GI")
-        self.assertEqual(s.proposals[0]["nids"], [1, 2, 3])
-        self.assertIn("Matched tag", events[0]["step"]["text"])
-        self.assertNotIn("changeDeck", fake.calls)
-
-
-class DeckNameTests(unittest.TestCase):
-    def test_possessive_names_resolve_to_the_existing_deck(self):
-        from ankiagent import organize
-        decks = ["Default", "Study Deck::GI subdeck", "Study Deck::GI cards"]
-        msg = "move the GI anatomy boards and beyond cards to my gi subdeck"
-        self.assertEqual(organize.resolve_target("my gi subdeck", decks, msg)["target"],
-                         "Study Deck::GI subdeck")
-        self.assertEqual(organize.resolve_target("the GI cards", decks, "")["target"],
-                         "Study Deck::GI cards")
-        new = organize.resolve_target("My Deck", decks, "")       # a real new name stays as typed
-        self.assertEqual((new["target"], new["exists"]), ("My Deck", False))
-
 
 class FakeRateLimit(Exception):
     status_code = 429
@@ -207,13 +168,6 @@ class RateLimitTests(unittest.TestCase):
         self.assertAlmostEqual(llm._retry_after(Exception("try again in 530ms")), 0.53)
         self.assertIsNone(llm._retry_after(Exception("slow down")))
 
-    def test_card_finder_rate_limit_is_not_reported_as_no_matches(self):
-        with patch.object(llm, "direct_tag_selection", return_value=None), \
-                patch.object(llm, "assisted_search", return_value=([], {}, {"rate_limited": "limit hit"})):
-            s = llm.AgentSession("q", tools=llm.AGENT_ORGANIZER_TOOLS)
-            with self.assertRaises(llm.RateLimitExhausted):
-                s._select_cards("Boards and Beyond GERD", deck="")
-
     def test_chat_stops_without_retrying_and_reports_the_message(self):
         runs = []
 
@@ -223,23 +177,19 @@ class RateLimitTests(unittest.TestCase):
 
         events = []
         with patch.object(llm.AgentSession, "run", run):
-            answer, sources, debug = llm.agent_chat(
-                [{"role": "user", "content": "move B&B GI"}], on_event=events.append)
+            answer, sources, debug = llm.tutor_chat(
+                [{"role": "user", "content": "Explain GI"}], on_event=events.append)
         self.assertEqual((answer, sources, len(runs)), ("", [], 1))
         self.assertEqual(debug["user_error"], "Groq's daily token limit for m is used up.")
         self.assertEqual(events[-1]["step"]["type"], "error")
 
     def test_endpoint_returns_the_rate_limit_message(self):
         debug = {"error": "rate_limited", "user_error": "Groq's daily token limit is used up."}
-        with patch.object(llm, "agent_chat", return_value=("", [], debug)):
+        with patch.object(llm, "tutor_chat", return_value=("", [], debug)):
             res = app_module.app.test_client().post(
-                "/api/agent", json={"messages": [{"role": "user", "content": "move"}]})
+                "/api/tutor", json={"messages": [{"role": "user", "content": "move"}]})
         self.assertEqual(res.status_code, 502)
         self.assertEqual(res.get_json()["error"], "Groq's daily token limit is used up.")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ConnectionPerThreadTests(unittest.TestCase):
@@ -263,62 +213,5 @@ class ConnectionPerThreadTests(unittest.TestCase):
         search.reset_conn()
 
 
-class UndoFromChatTests(unittest.TestCase):
-    """Anki Agent can prepare an undo of earlier changes; it never undoes itself."""
-
-    HISTORY = [
-        {"id": "m1", "created": 100, "action": "move", "target": "Deck::GI subdeck",
-         "label": "Boards and Beyond GI cards", "status": "done", "cards": 3, "from_decks": ["Deck"]},
-        {"id": "s1", "created": 200, "action": "suspend", "target": "Deck::GI subdeck",
-         "label": "suspend non high yield", "status": "done", "cards": 2, "from_decks": []},
-        {"id": "old", "created": 50, "action": "move", "target": "Deck::GI cards",
-         "label": "", "status": "undone", "cards": 9, "from_decks": ["Deck"]},
-    ]
-
-    def setUp(self):
-        from ankiagent import organize
-        p = patch.object(organize, "list_moves",
-                         side_effect=lambda limit=10: sorted(self.HISTORY, key=lambda m: -m["created"]))
-        p.start()
-        self.addCleanup(p.stop)
-        undo = patch.object(organize, "undo_move", side_effect=AssertionError("must not undo"))
-        undo.start()
-        self.addCleanup(undo.stop)
-
-    def session(self):
-        return llm.AgentSession("undo that", tools=llm.AGENT_ORGANIZER_TOOLS)
-
-    def test_prepares_undo_newest_first_without_changing_anything(self):
-        s = self.session()
-        out = s._dispatch("propose_undo", {"change_ids": ["m1", "s1"]})
-        self.assertEqual(out["changes_to_undo"], 2)
-        self.assertEqual([c["id"] for c in s.proposals[0]["changes"]], ["s1", "m1"])
-        self.assertEqual((s.proposals[0]["action"], s.proposals[0]["count"]), ("undo", 5))
-
-    def test_already_undone_and_unknown_ids(self):
-        s = self.session()
-        self.assertIn("already undone", s._dispatch("propose_undo", {"change_ids": ["old"]})["note"])
-        self.assertEqual(s._dispatch("propose_undo", {"change_ids": ["nope"]})["error"], "unknown_change_ids")
-        self.assertEqual(s._dispatch("propose_undo", {})["error"], "missing_change_ids")
-        self.assertEqual(s.proposals, [])
-
-    def test_tutor_cannot_undo(self):
-        tutor = llm.AgentSession("q", tools=llm.TUTOR_TOOLS)
-        self.assertEqual(tutor._dispatch("propose_undo", {"change_ids": ["m1"]})["error"],
-                         "unknown_tool:propose_undo")
-
-    def test_agent_prompt_lists_recent_changes_with_ids(self):
-        text = llm._recent_changes_prompt()
-        self.assertIn("id s1", text)
-        self.assertIn("id old", text)
-        self.assertIn("ALREADY UNDONE", text)
-        self.assertLess(text.index("id s1"), text.index("id m1"))   # newest first
-
-    def test_endpoint_passes_undo_changes_to_the_ui(self):
-        proposal = {"id": 1, "action": "undo", "count": 3,
-                    "changes": [{"id": "m1", "action": "move", "cards": 3, "target": "GI"}]}
-        with patch.object(llm, "agent_chat",
-                          return_value=("Ready to undo.", [], {"move_proposals": [proposal]})):
-            res = app_module.app.test_client().post(
-                "/api/agent", json={"messages": [{"role": "user", "content": "undo that"}]})
-        self.assertEqual(res.get_json()["proposals"][0]["changes"][0]["id"], "m1")
+if __name__ == "__main__":
+    unittest.main()
