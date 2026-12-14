@@ -1246,7 +1246,8 @@ def _norm_plan(plan: dict) -> dict:
     }
 
 
-def _run_assist_plan(plan: dict, *, limit: int, deck: str = "") -> list[dict]:
+def _run_assist_plan(plan: dict, *, limit: int, deck: str = "",
+                     exact_tags: Iterable[str] = ()) -> list[dict]:
     """Execute a plan: ANDed keywords/tag_filters, ORed any_keywords/any_tags,
     optionally scoped to a deck subtree."""
     p = _norm_plan(plan)
@@ -1257,6 +1258,7 @@ def _run_assist_plan(plan: dict, *, limit: int, deck: str = "") -> list[dict]:
         p["keywords"],
         limit=limit,
         tags=p["tag_filters"],
+        exact_tags=exact_tags,
         any_tags=p["any_tags"],
         any_keywords=p["any_keywords"],
         deck=deck,
@@ -1268,6 +1270,7 @@ def _run_planner(
     user_content: str,
     debug: dict,
     *,
+    deck: str = "", exact_tags: Iterable[str] = (),
     max_iterations: int = 6,
     timeout: float = ASSIST_TIMEOUT,
     model: str | None = None, on_event=None, cancelled=None,
@@ -1357,7 +1360,8 @@ def _run_planner(
                 n_samples = max(1, min(int(args.get("limit") or 6), 10))
                 PROBE_CAP = 200
                 hits = (
-                    search.fast_search(probe_q, limit=PROBE_CAP, tags=probe_tags)
+                    search.fast_search(probe_q, limit=PROBE_CAP, tags=probe_tags,
+                                       deck=deck, exact_tags=exact_tags)
                     if (probe_q or probe_tags)
                     else []
                 )
@@ -1571,6 +1575,7 @@ def direct_tag_selection(selection: str, *, deck: str = "",
 
 def assisted_search(
     query: str, *, limit: int = 60, deck: str = "", max_iterations: int = 6,
+    exact_tags: Iterable[str] = (),
     model: str | None = None, on_event=None, cancelled=None,
 ) -> tuple[list[dict], dict, dict]:
     """Plain-English -> deck search. Returns (results, plan, debug).
@@ -1579,6 +1584,7 @@ def assisted_search(
     emits a JSON plan (AND + OR) that is executed against the deck, optionally
     scoped to a `deck` subtree.
     """
+    exact_tags = tuple(exact_tags)
     model = get_model(model)
     started = time.perf_counter()
     debug: dict = {"model": model, "tag_lookups": [], "iterations": 0, "thinking": []}
@@ -1586,10 +1592,10 @@ def assisted_search(
         return [], {}, debug
     plan = _run_planner(
         ASSIST_SYSTEM, f"Request: {query}", debug, max_iterations=max_iterations,
-        model=model, on_event=on_event, cancelled=cancelled,
+        deck=deck, exact_tags=exact_tags, model=model, on_event=on_event, cancelled=cancelled,
     )
     _check_cancelled(cancelled)
-    results = _run_assist_plan(plan, limit=limit, deck=deck)
+    results = _run_assist_plan(plan, limit=limit, deck=deck, exact_tags=exact_tags)
     norm_plan = _norm_plan(plan)
     debug["result_count"] = len(results)
     _search_activity(debug, f"The final search plan matched {len(results)} cards.", on_event=on_event)
@@ -1791,6 +1797,7 @@ def deep_search(
     refinements: Iterable[str] = (),
     confirm: bool = False,
     deck: str = "",
+    exact_tags: Iterable[str] = (),
     max_iterations: int = 6,
     model: str | None = None, on_event=None, cancelled=None,
 ) -> dict:
@@ -1805,6 +1812,7 @@ def deep_search(
     3. Screen: an LLM judges include/exclude for each pooled card; return
        status='results' with the keepers (each carrying a `deep_why`).
     """
+    exact_tags = tuple(exact_tags)
     model = get_model(model)
     started = time.perf_counter()
     debug: dict = {"model": model, "tag_lookups": [], "iterations": 0,
@@ -1823,11 +1831,11 @@ def deep_search(
         _scout_user_content(intent, refinements),
         debug,
         max_iterations=max_iterations,
-        model=model, on_event=on_event, cancelled=cancelled,
+        deck=deck, exact_tags=exact_tags, model=model, on_event=on_event, cancelled=cancelled,
     )
     norm = _norm_plan(plan)
 
-    candidates = _run_assist_plan(plan, limit=DEEP_SCREEN_HARD_MAX, deck=deck)
+    candidates = _run_assist_plan(plan, limit=DEEP_SCREEN_HARD_MAX, deck=deck, exact_tags=exact_tags)
     _check_cancelled(cancelled)
 
     # Recall fallback: if the scout over-constrained to nothing, loosen the
@@ -1836,7 +1844,7 @@ def deep_search(
     if not candidates:
         for rp in _relax_plan(norm):
             _check_cancelled(cancelled)
-            cand = _run_assist_plan(rp, limit=DEEP_SCREEN_HARD_MAX, deck=deck)
+            cand = _run_assist_plan(rp, limit=DEEP_SCREEN_HARD_MAX, deck=deck, exact_tags=exact_tags)
             _search_activity(debug, f"Tried a broader search plan: {len(cand)} candidate cards.", on_event=on_event)
             if cand:
                 candidates = cand

@@ -2,6 +2,11 @@
 
 User-visible changes are recorded here, newest version first.
 
+## 1.5.1 · Mac preview
+
+- Choose a destination deck to see the move summary automatically. **Move cards** and **Close** stay at the top while you scroll. Changing the destination requires a fresh summary before you can move cards.
+- Fixed AI assist and Deep search ignoring selected sidebar tags, including High Yield. Sidebar filters now apply before ranking, broadening and screening. Tag names containing commas work across all four search modes.
+
 ## 1.5.0 · Mac preview and local MCP server
 
 ### Desktop

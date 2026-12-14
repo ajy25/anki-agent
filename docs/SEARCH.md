@@ -9,6 +9,8 @@ Open the **Search** tab. Choose **Question IDs** (1.5.0), **AI assist**, **Deep 
 | AI assist | AI turns your description into a keyword-and-tag search. The app returns the matching cards. | You know the topic but are unsure which terms or tags your deck uses. |
 | Deep search | AI finds possible matches, then reviews short excerpts from those cards and keeps those it judges relevant. | You want cards meeting a specific criterion, or AI assist returns too many off-topic cards. |
 
+In 1.5.1, all four search modes require every tag you select in the sidebar. Selecting **High Yield** excludes notes tagged only **Low Yield**. A note tagged with both still matches. AI assist and Deep search keep your selection even when they try broader terms.
+
 These options find cards. For an explanation that cites your cards, use **Tutor**.
 
 ## Keyword search: start with a term you know
@@ -23,9 +25,15 @@ Keyword search filters by deck and tag before ranking and shows 30 notes per pag
 
 Choose **Question IDs** to enter up to 100 numbers separated by spaces, commas or newlines. Select the exact parent of the numeric tags. For `Practice::SetA::123`, choose `Practice::SetA`. A sibling branch such as `Practice::SetB` is searched separately. A missing match may reflect missing tags or your active filters. **Copy full block** combines the matching notes from all pages, independent of the checkboxes.
 
-**Card state** filters local searches to notes with at least one matching card in the chosen deck. Badges and block counts include all in-scope siblings of those notes. A mature card has a review interval of at least 21 days. Suspended and buried can overlap other categories. A manual move affects all in-scope cards for the selected notes. Check the preview first.
+**Card state** filters local searches to notes with at least one matching card in the chosen deck. Badges and block counts include all in-scope siblings of those notes. A mature card has a review interval of at least 21 days. Suspended and buried can overlap other categories.
 
 After syncing, choose **Refresh deck**. The desktop app refreshes its own index. An MCP client refreshes its separate snapshot with `collection_status(refresh=true)`.
+
+## Move cards to another deck
+
+With Anki open and AnkiConnect running, choose **Move** above the results. Select a destination or type a new deck name. The summary appears automatically. Review the count, source decks and any warnings, then click **Move cards** at the top of the dialog. The button stays visible while you scroll through the notes.
+
+The move includes all cards for the selected notes within the source deck and its subdecks, even if a card state filter is active. Changing the destination clears the previous summary. Press Enter in the destination field to recheck it. Only the Move button applies the change. Use **Recent changes** to undo a move.
 
 ## AI assist: let AI work out the search
 

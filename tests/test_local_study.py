@@ -1,5 +1,6 @@
 """Synthetic local search, pagination and ID lookup for the desktop app."""
 import importlib
+import json
 import os
 import sqlite3
 import unittest
@@ -13,7 +14,8 @@ with patch.object(ingest, "ensure_built", return_value=None):
 
 class LocalStudyTests(unittest.TestCase):
     def setUp(self):
-        con = sqlite3.connect(":memory:")
+        # Streaming routes read this fixture on a worker thread.
+        con = sqlite3.connect(":memory:", check_same_thread=False)
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript(ingest.SCHEMA)
@@ -69,3 +71,45 @@ class LocalStudyTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/question-ids",json=body).get_json()["total"],0)
         body["ids"] = ["text"]
         self.assertEqual(self.client.post("/api/question-ids",json=body).status_code,400)
+
+    def test_sidebar_tags_constrain_every_search_even_when_deep_broadens(self):
+        con = search.get_conn()
+        high = "Yield::1-HighYield"
+        other = "Topic::Bladder,Kidney"
+        # The best-ranked rows include both a low-only and a similar-looking tag.
+        con.executemany("INSERT INTO note_tags VALUES (?,?)", [
+            ("n000", "Yield::4-LowYield"), ("n001", high + "_extra"),
+            ("n000", other), ("n001", other), ("n002", high),
+            ("n200", high), ("n200", other),
+        ])
+        tags = [high, other]
+        result = self.client.get("/api/search", query_string={"q": "topic", "tag": tags}).get_json()
+        self.assertEqual([r["nid"] for r in result["results"]], [201])
+        ids = {"ids": ["123"], "tag_prefix": "Practice::B", "tags": tags}
+        result = self.client.post("/api/question-ids", json=ids).get_json()
+        self.assertEqual(result["total"], 0)
+        self.assertFalse(result["block"]["anki_query"])
+
+        for route in ("/api/search_assist", "/api/deep_search"):
+            for stream in (False, True):
+                with self.subTest(route=route, stream=stream):
+                    plan = {"keywords": "topic"}
+                    if route == "/api/deep_search":
+                        plan["tag_filters"] = ["4-LowYield"]
+                    with patch.object(llm, "_run_planner", return_value=plan) as planner, patch.object(
+                        llm, "_screen_candidates", side_effect=lambda q, refs, pool, **kw: (pool, {})
+                    ) as screen:
+                        response = self.client.post(route, json={
+                            "q": "topic", "tags": tags, "limit": 1, "stream": stream,
+                        })
+                        if stream:
+                            data = json.loads(response.get_data(as_text=True).split("event: done\ndata: ")[1])
+                        else:
+                            data = response.get_json()
+                    self.assertEqual(planner.call_args.kwargs["exact_tags"], tuple(tags))
+                    self.assertEqual(data["ids"], [201])
+                    self.assertEqual([r["nid"] for r in data["results"]], [201])
+                    if route == "/api/deep_search":
+                        self.assertTrue(data["debug"]["relaxed"])
+                        self.assertEqual(data["candidate_count"], 1)
+                        self.assertEqual([n["nid"] for n in screen.call_args.args[2]], [201])

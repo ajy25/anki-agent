@@ -1515,8 +1515,8 @@ body.mode-tutor .results > .tutor-shell {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
 }
 .move-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
-.move-form { padding: 20px 22px; display: flex; flex-direction: column; gap: 10px; }
-.move-form h2 { margin: 0; font-size: 17px; }
+.move-form { padding: 0 22px 20px; display: flex; flex-direction: column; gap: 10px; }
+.move-form h2 { margin: 0 auto 0 0; font-size: 17px; }
 .move-sub { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.45; }
 .move-label { font-size: 13px; font-weight: 600; margin-top: 4px; }
 .move-form input,
@@ -1540,6 +1540,7 @@ body.mode-tutor .results > .tutor-shell {
 .move-status.ok { color: var(--text); }
 .move-preview:empty { display: none; }
 .move-preview {
+  overflow-wrap: anywhere;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-card);
@@ -1552,7 +1553,22 @@ body.mode-tutor .results > .tutor-shell {
 .move-from li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .move-from li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
 .move-note { margin: 6px 0 0; color: var(--text-dim); line-height: 1.45; }
-.move-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.move-actions {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 0;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+@media (max-width: 500px) {
+  .move-actions h2 { flex-basis: 100%; }
+}
 .move-primary,
 .move-secondary,
 .move-undo {

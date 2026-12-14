@@ -164,6 +164,18 @@ def api_note(guid: str):
     return jsonify(_present(note))
 
 
+def _sidebar_tags(data) -> list[str]:
+    """Preserve full tag paths, including commas, and support older CSV clients."""
+    if not hasattr(data, "get"):
+        raise ValueError("Expected a search object.")
+    raw = data.getlist("tag") if hasattr(data, "getlist") and "tag" in data else data.get("tags", [])
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if not isinstance(raw, list) or not all(isinstance(t, str) for t in raw):
+        raise ValueError("Expected a list of tag paths.")
+    return list(dict.fromkeys(t.strip() for t in raw if t.strip()))
+
+
 @app.get("/api/search")
 @app.post("/api/question-ids")
 def api_search():
@@ -173,11 +185,11 @@ def api_search():
         return jsonify(error="Expected a search object."), 400
     q = "" if by_id else str(data.get("q", "")).strip()
     deck = str(data.get("deck", "")).strip()
-    tags = [t for t in str(data.get("tags", "")).split(",") if t.strip()]
     state = str(data.get("state", ""))
     block = None
     question_tags = None
     try:
+        tags = _sidebar_tags(data)
         limit = max(1, min(int(data.get("limit", 30)), 100))
         offset = max(0, min(int(data.get("offset", 0)), 10**9))
         if by_id:
@@ -205,6 +217,7 @@ def api_search_assist():
     """
     data = request.get_json(silent=True) or {}
     try:
+        tags = _sidebar_tags(data)
         model = get_model(data.get("model"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -220,7 +233,7 @@ def api_search_assist():
     if data.get("stream") is True:
         def run(emit, cancelled):
             from .llm import assisted_search
-            results, plan, debug = assisted_search(q, limit=limit, deck=deck, model=model,
+            results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model,
                 on_event=emit, cancelled=cancelled)
             search.add_badges(results, deck)
             return {"query": q, "plan": plan, "results": [_present(r) for r in results],
@@ -229,7 +242,7 @@ def api_search_assist():
         return _stream_response(run, "AI search failed. Please try again.")
     try:
         from .llm import assisted_search
-        results, plan, debug = assisted_search(q, limit=limit, deck=deck, model=model)
+        results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model)
     except Exception as e:
         app.logger.warning("assisted_search failed: %s", e)
         return jsonify({"query": q, "plan": {}, "results": [],
@@ -259,6 +272,7 @@ def api_deep_search():
     """
     data = request.get_json(silent=True) or {}
     try:
+        tags = _sidebar_tags(data)
         model = get_model(data.get("model"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -276,7 +290,7 @@ def api_deep_search():
     if data.get("stream") is True:
         def run(emit, cancelled):
             from .llm import deep_search
-            out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, model=model,
+            out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model,
                 on_event=emit, cancelled=cancelled)
             results = out.get("results") or []
             search.add_badges(results, deck)
@@ -287,7 +301,7 @@ def api_deep_search():
         return _stream_response(run, "Deep search failed. Please try again.")
     try:
         from .llm import deep_search
-        out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, model=model)
+        out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model)
     except Exception as e:
         app.logger.warning("deep_search failed: %s", e)
         return jsonify({"status": "error", "query": q, "results": [],

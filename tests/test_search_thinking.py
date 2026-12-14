@@ -43,10 +43,13 @@ class SearchThinkingTests(unittest.TestCase):
                     return next(outputs)
                 with patch.object(llm, "get_client", return_value=client(create)), patch.object(
                     llm.search, "find_tags", return_value=[("GI", 2)],
-                ), patch.object(llm.search, "fast_search", return_value=[]), patch.object(
+                ), patch.object(llm.search, "fast_search", return_value=[]) as probe, patch.object(
                     llm, "_run_assist_plan", return_value=[],
                 ):
-                    result = app_module.app.test_client().post("/api/search_assist", json={"q": "ulcer", "model": model})
+                    result = app_module.app.test_client().post("/api/search_assist", json={
+                        "q": "ulcer", "model": model, "deck": "Study", "tags": ["Yield::High"]})
+                self.assertEqual(probe.call_args.kwargs["deck"], "Study")
+                self.assertEqual(probe.call_args.kwargs["exact_tags"], ("Yield::High",))
                 self.assertEqual(result.status_code, 200)
                 data = result.get_json()
                 self.assertEqual(data["plan"]["keywords"], "ulcer")

@@ -319,6 +319,7 @@ function renderSidebarGroup(selector, items) {
     const row = document.createElement("div");
     row.className = "tag-row";
     row.title = t.tag;
+    row.classList.toggle("active", state.activeTags.has(t.tag));
     row.innerHTML = `<span class="tag-name">${escapeHtml(t.label)}</span>
                      <span class="tag-count">${t.count.toLocaleString()}</span>`;
     row.addEventListener("click", () => {
@@ -566,9 +567,6 @@ async function runSearch(offset = 0, paging = false) {
     mode: state.mode,
     limit: "30", offset: String(offset), state: filter,
   });
-  if (state.activeTags.size) {
-    params.set("tags", Array.from(state.activeTags).join(","));
-  }
   if (state.deck) params.set("deck", state.deck);
 
   try {
@@ -579,8 +577,11 @@ async function runSearch(offset = 0, paging = false) {
         throw new Error("Enter up to 100 numeric IDs separated by spaces or commas.");
       }
       params.delete("q");
-      res = await postJson("/api/question-ids", {...Object.fromEntries(params), ids, tag_prefix: $("#id-branch").value});
+      res = await postJson("/api/question-ids", {
+        ...Object.fromEntries(params), tags: [...state.activeTags], ids, tag_prefix: $("#id-branch").value,
+      });
     } else {
+      for (const tag of state.activeTags) params.append("tag", tag);
       res = await fetch("/api/search?" + params).then(r => r.json());
       if (res.error) throw new Error(res.error);
     }
@@ -610,7 +611,7 @@ async function runAssistedSearch(q) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({ q, deck: state.deck, model: state.model, stream: true }),
+      body: JSON.stringify({ q, deck: state.deck, tags: [...state.activeTags], model: state.model, stream: true }),
     }).then((response) => readSearchResponse(response, reqId));
     if (reqId !== state.lastReq) return;
     const elapsed = (performance.now() - started).toFixed(0);
@@ -653,6 +654,7 @@ async function runDeepSearch(q, { confirm = false, viaRefine = false } = {}) {
       signal: controller.signal,
       body: JSON.stringify({
         q: state.deepIntent,
+        tags: [...state.activeTags],
         refinements: state.deepRefinements,
         confirm,
         deck: state.deck,
@@ -1047,8 +1049,7 @@ function updateSelection() {
 }
 
 // ---------------------------------------------------------------------------
-// Move cards to a deck (AnkiConnect). Flow: pick destination -> Preview ->
-// Confirm -> Undo available. Nothing is written before the Confirm click.
+// Selecting a destination requests a read-only summary. Only Confirm writes.
 // ---------------------------------------------------------------------------
 
 let moveDialogGeneration = 0;
@@ -1086,7 +1087,11 @@ function openMoveDialog({ nids, label = "" }) {
   const dlg = $("#move-dialog");
   dlg.innerHTML = `
     <div class="move-form">
-      <h2>Move ${n} note${n === 1 ? "" : "s"} to a deck</h2>
+      <div class="move-actions">
+        <h2>Move ${n} note${n === 1 ? "" : "s"} to a deck</h2>
+        <button type="button" class="move-secondary" data-act="close">Close</button>
+        <button type="button" class="move-primary" data-act="confirm" disabled>Move cards</button>
+      </div>
       <p class="move-sub">All cards of these notes within the selected deck and its subdecks move, including other card states. Review history
         and scheduling move with them, and you can undo.</p>
       <label class="move-label" for="move-target">Destination deck</label>
@@ -1094,13 +1099,8 @@ function openMoveDialog({ nids, label = "" }) {
              placeholder="Pick a deck or type a new name, e.g. GI or Step 1::GI" />
       <datalist id="move-deck-list"></datalist>
       <div id="move-status" class="move-status" aria-live="polite"></div>
-      <div id="move-preview" class="move-preview"></div>
+      <div id="move-preview" class="move-preview" aria-live="polite"></div>
       <div id="move-cards"></div>
-      <div class="move-actions">
-        <button type="button" class="move-secondary" data-act="close">Close</button>
-        <button type="button" class="move-secondary" data-act="preview">Preview</button>
-        <button type="button" class="move-primary" data-act="confirm" disabled>Move cards</button>
-      </div>
       <details class="move-history">
         <summary>Recent changes</summary>
         <div id="move-history-list" class="move-history-list"></div>
@@ -1108,35 +1108,62 @@ function openMoveDialog({ nids, label = "" }) {
     </div>`;
   const input = $("#move-target");
   const confirmBtn = dlg.querySelector('[data-act="confirm"]');
-  input.addEventListener("input", () => {
-    // Any edit invalidates the preview; the user must preview the new target.
+  const decks = new Set();
+  let timer;
+  let lastTarget = "";
+  function updateDestination(immediate = false) {
+    if (generation !== moveDialogGeneration || !dlg.open || moveUi.busy) return;
+    const target = input.value.trim();
+    if (target === lastTarget && !(immediate && timer)) return;
+    lastTarget = target;
+    clearTimeout(timer);
+    timer = null;
+    // Invalidate immediately, even while waiting for typing to stop.
     moveUi.previewed = "";
     moveUi.previewId = null;
     ++moveUi.request;
     confirmBtn.disabled = true;
+    confirmBtn.textContent = "Move cards";
     $("#move-preview").innerHTML = "";
-  });
+    moveStatus("");
+    if (!target) return;
+    if (immediate || decks.has(target)) return previewMove();
+    timer = setTimeout(() => {
+      timer = null;
+      if (generation === moveDialogGeneration && dlg.open) previewMove();
+    }, 300);
+  }
+  input.addEventListener("input", () => updateDestination());
+  input.addEventListener("change", () => updateDestination(true));
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); previewMove(); }
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      clearTimeout(timer);
+      timer = null;
+      lastTarget = input.value.trim();
+      previewMove();
+    }
   });
+  dlg.onclose = () => { if (!dlg.open) clearTimeout(timer); };
   dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
-  dlg.querySelector('[data-act="preview"]').addEventListener("click", previewMove);
   confirmBtn.addEventListener("click", confirmMove);
   dlg.querySelector(".move-history").addEventListener("toggle", (e) => {
     if (e.target.open) loadMoveHistory();
   });
   dlg.showModal();
   input.focus();
-  mountPreviewCards($("#move-cards"), moveUi.nids, "Cards that will move");
+  dlg.scrollTop = 0;
+  mountPreviewCards($("#move-cards"), moveUi.nids, "Selected notes");
 
   fetch("/api/anki/decks").then(async (r) => {
     const data = await r.json();
     if (generation !== moveDialogGeneration || !dlg.open) return;
     if (!r.ok) throw new Error(data.error || "Couldn't load your Anki decks.");
+    for (const name of data.decks || []) decks.add(name);
     $("#move-deck-list").innerHTML = (data.decks || [])
       .map((d) => `<option value="${escapeHtml(d)}"></option>`).join("");
   }).catch((e) => {
-    if (generation === moveDialogGeneration && dlg.open) moveStatus(escapeHtml(e.message), "error");
+    if (generation === moveDialogGeneration && dlg.open && !input.value.trim()) moveStatus(escapeHtml(e.message), "error");
   });
 }
 
@@ -1225,7 +1252,7 @@ function renderPreviewCard(note) {
 }
 
 async function previewMove() {
-  if (moveUi.busy) return;
+  if (moveUi.busy || !$("#move-dialog").open) return;
   const generation = moveDialogGeneration;
   const request = ++moveUi.request;
   const dlg = $("#move-dialog");
@@ -1236,9 +1263,10 @@ async function previewMove() {
   moveUi.previewed = "";
   moveUi.previewId = null;
   confirmBtn.disabled = true;
+  confirmBtn.textContent = "Move cards";
+  $("#move-preview").innerHTML = "";
   if (!target) { moveStatus("Choose a destination deck first.", "error"); return; }
   moveStatus("Checking with Anki…");
-  confirmBtn.disabled = true;
   try {
     const p = await postJson("/api/move/preview", { nids: moveUi.nids, source: moveUi.source, target });
     if (!current()) return;
@@ -1261,10 +1289,10 @@ async function previewMove() {
       ${notes.map((t) => `<p class="move-note">${t}</p>`).join("")}`;
     moveUi.previewed = target;
     moveUi.previewId = p.preview_id;
-    confirmBtn.disabled = !moveUi.previewId || p.cards_to_move === 0;
-    confirmBtn.textContent = p.cards_to_move ? `Move ${p.cards_to_move} cards` : "Nothing to move";
+    confirmBtn.disabled = !moveUi.previewId || !(p.cards_to_move > 0);
+    confirmBtn.textContent = p.cards_to_move ? `Move ${p.cards_to_move} card${p.cards_to_move === 1 ? "" : "s"}` : "Nothing to move";
   } catch (e) {
-    if (current()) moveStatus(escapeHtml(e.message), "error");
+    if (current()) moveStatus(escapeHtml(e.message) + " Press Enter in the deck field to retry.", "error");
   }
 }
 
@@ -1274,13 +1302,14 @@ async function confirmMove() {
   const current = () => generation === moveDialogGeneration && $("#move-dialog").open;
   const target = $("#move-target").value.trim();
   const confirmBtn = $('#move-dialog [data-act="confirm"]');
-  if (!current()) return;
-  if (!target || target !== moveUi.previewed || !moveUi.previewId) { previewMove(); return; }
+  if (!current() || confirmBtn.disabled || !target || target !== moveUi.previewed || !moveUi.previewId) return;
   const token = moveUi.previewId;
   moveUi.previewId = null;
   moveUi.previewed = "";
   moveUi.busy = true;
+  $("#move-target").disabled = true;
   confirmBtn.disabled = true;
+  $("#move-dialog").scrollTop = 0;
   moveStatus("Moving cards in Anki…");
   try {
     const r = await postJson("/api/move", { nids: moveUi.nids, source: moveUi.source, target, preview_id: token, label: moveUi.label });
@@ -1299,10 +1328,15 @@ async function confirmMove() {
     if ($("#move-dialog .move-history")?.open) loadMoveHistory();
   } catch (e) {
     if (!current()) return;
-    moveStatus(escapeHtml(e.message), "error");
+    $("#move-preview").innerHTML = "";
+    confirmBtn.textContent = "Move cards";
+    moveStatus(escapeHtml(e.message) + " Press Enter in the deck field to refresh the summary.", "error");
     if ($("#move-dialog .move-history")?.open) loadMoveHistory();
   } finally {
-    if (generation === moveDialogGeneration) moveUi.busy = false;
+    if (generation === moveDialogGeneration) {
+      moveUi.busy = false;
+      $("#move-target").disabled = false;
+    }
   }
 }
 

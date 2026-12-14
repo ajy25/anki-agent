@@ -699,3 +699,110 @@ test("Checked notes carry over to another page only for the same search", async 
   await pending;
   assert.equal(f.run("state.selected.size"),0);
 });
+
+test("All search modes send full sidebar paths, including commas and multiple tags", async () => {
+  const tags = ["Yield::High", "Topic::Bladder,Kidney"];
+  for (const mode of ["keyword", "byId", "aiAssist", "deep"]) {
+    const f = fixture();
+    f.run('state.mode = "fast"; state.activeTags = new Set(' + JSON.stringify(tags) + ')');
+    if (mode !== "keyword") f.run("state." + mode + " = true");
+    f.node("#q").value = "123";
+    f.node("#id-branch").value = "Practice";
+    const task = f.run("runSearch()");
+    const req = f.requests[0];
+    assert.deepEqual(req.payload ? req.payload.tags : new URL(req.url, "http://localhost").searchParams.getAll("tag"), tags);
+    req.respond({results: [], total: 0});
+    await task;
+  }
+});
+
+test("Choosing a deck checks it immediately and only a separate click writes", async () => {
+  const f = moveFixture();
+  f.run('state.deck = "Study"; openMoveDialog({nids:[3]})');
+  const markup = f.node("#move-dialog").innerHTML;
+  assert.doesNotMatch(markup, /data-act="preview"/);
+  assert(markup.indexOf('data-act="confirm"') < markup.indexOf('id="move-target"'));
+  f.requests[0].respond({decks:["GI","Renal"]});
+  await new Promise(setImmediate);
+  const input = f.node("#move-target");
+  const move = f.node('#move-dialog [data-act="confirm"]');
+  input.value = "GI";
+  const checking = input.listeners.input();
+  input.listeners.change();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].url, "/api/move/preview");
+  assert.deepEqual(f.requests[1].payload, {nids:[3], source:"Study", target:"GI"});
+  assert.equal(move.disabled, true);
+  f.requests[1].respond(movePreview("GI-token"));
+  await checking;
+  assert.equal(move.disabled, false);
+  assert.match(f.node("#move-preview").innerHTML, /GI/);
+  input.value = "Renal";
+  const again = input.listeners.input();
+  assert.equal(move.disabled, true);
+  assert.equal(f.node("#move-preview").innerHTML, "");
+  await move.listeners.click();
+  assert.equal(f.requests.length, 3);
+  f.requests[2].respond({...movePreview("new-token"), target:"Renal", cards_to_move:1});
+  await again;
+  assert.equal(move.textContent, "Move 1 card");
+  const writing = move.listeners.click();
+  assert.equal(input.disabled, true);
+  assert.equal(f.requests[3].url, "/api/move");
+  assert.equal(f.requests[3].payload.preview_id, "new-token");
+  f.requests[3].respond({id:"done", moved:1, target:"Renal"});
+  await writing;
+  assert.equal(input.disabled, false);
+  assert.match(f.node("#move-status").innerHTML, /Undo/);
+});
+
+test("Typed decks wait for a pause, cleared targets invalidate summaries, zero moves stay disabled", async () => {
+  const f = moveFixture();
+  f.run('let tick; setTimeout = fn => { tick = fn; return 1; }; clearTimeout = () => { tick = null; }; openMoveDialog({nids:[1]})');
+  const input = f.node("#move-target");
+  for (const text of ["G", "GI", "GI::New"]) {
+    input.value = text;
+    input.listeners.input();
+  }
+  assert.equal(f.requests.length, 1);
+  f.run("tick()");
+  assert.equal(f.requests[1].payload.target, "GI::New");
+  input.value = "";
+  input.listeners.input();
+  f.requests[1].respond({...movePreview("late"),target:"GI::New"});
+  await new Promise(setImmediate);
+  assert.equal(f.run("moveUi.previewId"), null);
+  assert.equal(f.node("#move-status").innerHTML, "");
+  input.value = "GI";
+  input.listeners.input();
+  const checking = input.listeners.change();
+  assert.equal(f.run("tick"), null);
+  f.requests[2].respond({...movePreview("empty"), cards_to_move:0});
+  await checking;
+  assert.equal(f.node('#move-dialog [data-act="confirm"]').disabled, true);
+  await f.run("confirmMove()");
+  assert.equal(f.requests.length, 3);
+});
+
+test("Large selections can be checked before the first page of notes finishes loading", async () => {
+  const f = fixture();
+  const dialog = f.node("#move-dialog");
+  dialog.querySelector = s => f.node("#move-dialog " + s);
+  const section = f.node("section");
+  section.querySelector = s => f.node("section " + s);
+  f.run('document.createElement = name => document.querySelector(name)');
+  f.run('openMoveDialog({nids:Array.from({length:85}, (_, i) => i+1)})');
+  assert.equal(f.requests[0].url, "/api/notes");
+  assert.equal(f.requests[0].payload.nids.length, 50);
+  f.node("#move-target").value = "Study";
+  const check = f.node("#move-target").listeners.change();
+  assert.equal(f.requests[2].payload.nids.length, 85);
+  f.requests[2].respond({...movePreview("checked"), target:"Study", cards_to_move:100, notes:85});
+  await check;
+  assert.equal(f.node('#move-dialog [data-act="confirm"]').textContent, "Move 100 cards");
+  f.requests[0].respond({notes:[]});
+  await new Promise(setImmediate);
+  assert.equal(f.node("section .preview-cards-more").hidden, false);
+  assert.equal(f.run("moveUi.previewId"), "checked");
+  assert.equal(dialog.scrollTop, 0);
+});

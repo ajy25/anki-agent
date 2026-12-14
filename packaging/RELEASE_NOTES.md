@@ -1,21 +1,15 @@
-# Anki Agent 1.5.0 — Mac preview
+# Anki Agent 1.5.1 — Mac preview
 
-Find the notes for a block of IDs, see what you have already studied, and copy a single search into Anki.
+This update makes moving cards quicker and fixes sidebar filtering in AI searches.
 
 **Install on Apple silicon** — Download the `.dmg` under Assets, open it and drag **Anki Agent** into **Applications**. The app ZIP is an alternative. GitHub’s source archives contain code only. [First-open instructions](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md)
 
 ## What’s new
 
-- Choose **Question IDs** in Search to match numeric tags in a branch of your own collection. Copy an entire block as one Anki search.
-- Filter by card state, check individual notes across pages and refresh the index after syncing. Search and Tutor now apply deck filters before limiting results.
-- Search and Tutor are the two desktop tabs. We retired Organize. Manual moves stay within the selected source, with preview and undo available through AnkiConnect.
-- The separate [MCP server](https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md) now supports tag-based block statistics, maturity by topic and high-lapse cards. It requires no AnkiConnect. Reconnect after updating and use `tag_prefix` for ID lookups.
+- Choose a destination deck to see the move summary automatically. **Move cards** and **Close** stay at the top while you scroll. Changing the destination requires a fresh summary before you can move cards.
+- Fixed AI assist and Deep search ignoring selected sidebar tags, including High Yield. Sidebar filters now apply before ranking, broadening and screening. Tag names containing commas work across all four search modes.
 
-## Try it
-
-If your notes have tags such as `Practice::SetA::123`, choose **Search → Question IDs**, select `Practice::SetA`, and enter `123`. Up to 100 IDs can be searched at once. The lookup uses your own tags and makes no model request.
-
-## Updating from 1.4.0
+## Updating from 1.5.0
 
 Quit the old app, open the disk image or extract the ZIP, and drag Anki Agent into Applications. Replace the previous copy and reopen. Your saved keys and preferences live outside the app bundle.
 
