@@ -1,22 +1,20 @@
-# Anki Agent 1.5.1 — Mac preview
+# Anki Agent 1.6.0
 
-This update makes moving cards quicker and fixes sidebar filtering in AI searches.
+This update expands the local MCP server for working with Anki from an assistant.
 
-**Install on Apple silicon** — Download the `.dmg` under Assets, open it and drag **Anki Agent** into **Applications**. The app ZIP is an alternative. GitHub’s source archives contain code only. [First-open instructions](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md)
+- Select individual clozes, reuse a card list across tools and resolve overlapping tag rules before moving cards.
+- Preview changes to flags, suspension, fields, tags, deck names and preset assignments.
+- Build lecture decks with embedded images and test them in isolation. Update generated notes by stable external ID.
+- Check lecture coverage, possible duplicates, first-attempt retention, due counts and Anki’s FSRS estimates.
 
-## What’s new
+## Upgrade the MCP server
 
-- Choose a destination deck to see the move summary automatically. **Move cards** and **Close** stay at the top while you scroll. Changing the destination requires a fresh summary before you can move cards.
-- Fixed AI assist and Deep search ignoring selected sidebar tags, including High Yield. Sidebar filters now apply before ranking, broadening and screening. Tag names containing commas work across all four search modes.
+Keep your existing configuration, update the source in place and reconnect your client. Existing edit-enabled connections gain new write tools. Keep approval prompts enabled and review each preview. For collection reads only, omit `--enable-edits`. The [MCP workflow guide](https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md) covers setup, usage, limitations and recovery.
 
-## Updating from 1.5.0
+## Apple silicon Mac preview
 
-Quit the old app, open the disk image or extract the ZIP, and drag Anki Agent into Applications. Replace the previous copy and reopen. Your saved keys and preferences live outside the app bundle.
+The desktop app and MCP server install separately. For the Mac app, quit the previous copy, open the DMG under Assets and drag Anki Agent into Applications. The ZIP is an alternative. Saved keys and preferences live outside the app. This Apple silicon preview uses an ad-hoc signature and is not notarized by Apple. See the [first-open instructions](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md).
 
-## Mac compatibility
+[Changelog](https://github.com/ajy25/anki-agent/blob/main/CHANGELOG.md) · [Search guide](https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md)
 
-Apple silicon only. The local preview passed packaged headless checks on macOS 26.6.2. It has an ad-hoc signature and has not been notarized by Apple. See the [Mac setup guide](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md) for first-open instructions.
-
-[Setup guide](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md) · [Search guide](https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md) · [Full changelog](https://github.com/ajy25/anki-agent/blob/main/CHANGELOG.md)
-
-Contributors: Andrew Yang, Saajan Patel, and Kevin Zhang.
+Contributors include Andrew Yang, Saajan Patel and Kevin Zhang.

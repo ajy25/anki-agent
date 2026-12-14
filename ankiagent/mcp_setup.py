@@ -40,7 +40,7 @@ def client_config(args):
     if getattr(args, "enable_edits", False):
         flags.extend(["--enable-edits", "--anki-python", native_runtime(args.anki_python)])
     elif getattr(args, "anki_python", None):
-        raise ValueError("--anki-python requires --enable-edits.")
+        flags.extend(["--anki-python", native_runtime(args.anki_python)])
     return {"command": sys.executable, "args": flags}
 
 
@@ -55,9 +55,12 @@ async def verify(config):
             required = {"collection_status", "collection_stats", "lookup_question_ids", "search_notes",
                         "get_notes", "get_card_states", "browse_tags", "get_note_image", "browse_decks",
                         "study_gaps", "question_block_stats", "find_leech_cards",
-                        "review_history", "preview_deck_moves", "inspect_deck_moves"}
+                        "review_history", "preview_deck_moves", "inspect_deck_moves",
+                        "select_cards", "inspect_collection", "study_report", "match_objectives",
+                        "audit_cards", "preview_changes", "inspect_changes", "get_note_images", "build_deck_package"}
             if "--enable-edits" in config["args"]:
-                required.update({"apply_deck_moves", "preview_undo_deck_moves", "deck_change_history"})
+                required.update({"apply_deck_moves", "preview_undo_deck_moves", "deck_change_history",
+                                 "apply_changes", "preview_undo", "change_history"})
             if not required <= tools:
                 raise ValueError("Required study tools are missing. Check the server version.")
             result = await client.call_tool("collection_status", {})
@@ -95,7 +98,7 @@ def main():
     print(f"Verified {count} tools and {status['notes']:,} {unit} in "
           f"{status['deck_scope'] or 'the whole collection'}.", file=sys.stderr)
     if args.enable_edits:
-        print("Deck editing enabled. Review each preview before approving. Quit Anki before applying.", file=sys.stderr)
+        print("Card, deck and note editing enabled. Review each preview before approving. Quit Anki before applying.", file=sys.stderr)
     if args.codex:
         register_codex(config, replace=args.replace_codex)
         print("Open a new Codex session.", file=sys.stderr)

@@ -2,6 +2,8 @@
 
 The public site is **https://ajy25.github.io/anki-agent/**. It keeps the Mac download and the separate MCP installation path visible above the demo. It includes version-specific search guidance, privacy details and a dated price comparison. The demo is labeled as version 1.3.1.
 
+The MCP guide describes the source installation separately from the download button. The desktop version shown on the site comes from published release metadata. Keep the copyable setup prompt read-only by default.
+
 ## Edit the site
 
 - `site/public/index.html` — page content and layout.

@@ -134,7 +134,11 @@ class RetrievalService:
                 "source_available": source_exists,
                 "source_changed": (json.loads(meta.get("source_signature") or "{}") !=
                                    source_signature(self.collection_path)) if source_exists else None,
-                "collection_writes": self.edits_enabled, "semantic_search": False,
+                "collection_writes": self.edits_enabled,
+                "native_workspace": bool(getattr(self, "native_available", False) and
+                                         source_exists and self.collection_path.suffix == ".anki2"),
+                "semantic_search": bool(getattr(self, "native_available", False) and
+                                        (self.db_path.parent / "embeddings.jsonl").is_file()),
                 "snapshot_at": meta.get("snapshot_at"),
                 "card_states_available": meta.get("card_states_available") == "1",
                 "refresh": "Call collection_status with refresh=true after syncing or studying.",

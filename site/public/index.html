@@ -61,6 +61,7 @@ Verify the connection and report the note count without showing card text.</bloc
         }
       </script>
       <p>This option connects your assistant to Anki through a local MCP server. It needs no Mac app, AnkiConnect, or separate API key. If your assistant cannot run commands, ask it to walk you through <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md">manual setup</a>.</p>
+      <p>With the <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">1.6 MCP tools</a>, ask your assistant to find individual clozes, compare lecture objectives with your cards, or build a deck with images. Collection edits require separate setup, a preview and approval.</p>
       <p><strong>After setup</strong>, reconnect or open a new chat and ask “How many mature cards do I have, excluding suspended cards?”</p>
       <details>
         <summary>What leaves my computer?</summary>
@@ -68,9 +69,10 @@ Verify the connection and report the note count without showing card text.</bloc
       </details>
     </section>
     <section id="updates" aria-labelledby="updates-title">
-      <h2 id="updates-title">What’s new in 1.5.0</h2>
+      <h2 id="updates-title">Mac search and card organization</h2>
       <p class="release-status">__FEATURE_STATUS__</p>
       <ul>
+        <li><strong>In 1.5.1 and later</strong>, choosing a destination shows a move summary automatically. The move button stays visible and AI searches respect sidebar tags.</li>
         <li><strong>Question IDs.</strong> Choose a tag branch in your own collection and look up a list of numeric IDs locally. Copy one Anki search for the full block.</li>
         <li><strong>More precise search.</strong> Filter by card state, page through results, and select individual notes. Refresh the index after syncing without quitting.</li>
         <li><strong>Search and Tutor.</strong> The two-tab layout keeps manual moves in Search. Review the affected cards before confirming.</li>

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import zipfile
 
 from anki.collection import Collection
 
@@ -50,6 +51,20 @@ def check_cards(col, record, side):
             raise ValueError("A card changed or is filtered/outside scope. Preview again.")
 
 
+def verified_backup(col, folder):
+    created = col.create_backup(backup_folder=str(folder), force=True, wait_for_completion=True)
+    backups = list(folder.glob("*.colpkg"))
+    if not created or len(backups) != 1:
+        raise ValueError("Anki could not create the required collection backup.")
+    backup = backups[0]
+    with zipfile.ZipFile(backup) as archive:
+        if archive.testzip() is not None or not any(
+            entry.filename.startswith("collection.anki") and entry.file_size > 0 for entry in archive.infolist()
+        ):
+            raise ValueError("Collection backup verification failed.")
+    return backup
+
+
 def apply(col, path, record):
     check_cards(col, record, "from")
     batches = defaultdict(list)
@@ -64,9 +79,7 @@ def apply(col, path, record):
             raise ValueError("Invalid or filtered destination. Select a normal deck.")
         if (deck is None) != (name in record["new_decks"]):
             raise ValueError("Destination changed. Preview again.")
-    created = col.create_backup(backup_folder=str(path.parent), force=True, wait_for_completion=True)
-    if not created or not any(p.stat().st_size for p in path.parent.glob("*.colpkg")):
-        raise ValueError("Anki could not create the required collection backup.")
+    verified_backup(col, path.parent)
     save(path, record, "in_progress")
     anchor = col.add_custom_undo_entry("AnkiAgent deck moves")
     try:

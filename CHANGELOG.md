@@ -2,6 +2,14 @@
 
 User-visible changes are recorded here, newest version first.
 
+## 1.6.0 · Local MCP tools
+
+- Select individual cards and cloze ordinals, save a selection, and reuse it across searches, reports and previews. Native Browser expressions and named fields can narrow the set.
+- Preview moves, flag and suspension changes, note edits, nested decks, renames and preset assignment. Resolve overlapping tag rules per card. Editing stays opt-in, with single-use approvals, checked backups and guarded undo.
+- Create and test APKG files with images. Update authored notes by external ID while retaining card identity and review history.
+- Match lecture objectives with exact tags, keywords and optional local vectors. Audit notes and review measured retention, upcoming workload and native FSRS data.
+- Existing registrations with editing enabled expose the new write tools after restarting. [Upgrade and usage guide](docs/MCP_WORKFLOWS.md).
+
 ## 1.5.1 · Mac preview
 
 - Choose a destination deck to see the move summary automatically. **Move cards** and **Close** stay at the top while you scroll. Changing the destination requires a fresh summary before you can move cards.

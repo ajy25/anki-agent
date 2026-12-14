@@ -4,7 +4,7 @@ This page is for maintainers. People installing the app should use the **[Mac se
 
 ## Release preparation
 
-The source version is **1.5.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
+The source version is **1.6.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
 
 Use [Mac release draft](../docs/CI_CD.md#prepare-a-release) on `main` with the version from `VERSION` prefixed by `v`. The workflow builds from the selected commit with pinned packages. Keep locally built previews separate. The Apple silicon preview has an ad-hoc signature and lacks Apple notarization.
 

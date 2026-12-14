@@ -48,6 +48,8 @@ If macOS blocks the app or your deck is missing, follow the [Mac setup guide](do
 
 ## Install the MCP server
 
+**MCP 1.6.0** adds individual cloze selection, deck and preset previews, lecture coverage, native FSRS reports and image-rich APKG export. The [workflow guide](docs/MCP_WORKFLOWS.md) includes a three-branch routing example, a lecture deck and instructions for upgrading in place. These tools run in the local MCP server, separate from the Mac download.
+
 Search your notes by numeric tag IDs or topic, inspect images, and check card
 maturity from your assistant. Anki can stay closed. You only need a synced local
 collection, Python 3.12+ (or Python 3 with [uv](https://docs.astral.sh/uv/)),
@@ -73,11 +75,11 @@ cards?”**
 
 You can also ask “How much did I review this week?” or “Preview sorting my
 cards by topic tag and leave my priority deck alone.” The default server
-is read-only. [Enable tag-based deck moves](docs/MCP.md#organize-cards-by-tag)
+is read-only. [Enable approved collection edits](docs/MCP.md#organize-cards-by-tag)
 for confirmed changes, backups and undo. See the [MCP guide](docs/MCP.md)
 for profile selection, upgrades and troubleshooting.
 
-**Upgrading an existing MCP installation?** Update the checkout and reconnect your client. Ask it to discover numeric tag branches with `browse_tags(id_branches=true)`. ID lookups now use the exact `tag_prefix` from your collection.
+**Upgrading an existing MCP installation?** Keep your registration, update the same checkout and reconnect your client. Existing edit-enabled clients also gain card, field and preset operations. Confirm the scope and permissions with `collection_status` before editing. Ask it to discover numeric tag branches with `browse_tags(id_branches=true)`. ID lookups now use the exact `tag_prefix` from your collection.
 
 ## Study with your deck
 

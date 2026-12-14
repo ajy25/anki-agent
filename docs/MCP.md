@@ -5,7 +5,9 @@ how many cards are mature. The default connection is read-only. You can
 [preview tag-based deck moves](#organize-cards-by-tag) and opt into editing. It works with Anki closed, without AnkiConnect, a model API key, or the
 Anki Agent desktop app. Your assistant receives the text and images it requests.
 
-**Upgrading to 1.5.0** — Restart the MCP client or start a new session. ID tools now use an exact `tag_prefix` from your collection in place of `exam` and `bank`. For example, a tag `Practice::SetA::123` matches `{"question_ids":["123"], "tag_prefix":"Practice::SetA"}`. Use `browse_tags(id_branches=true)` to find the available paths without listing individual IDs. The server ships without question content, decks or mapping tables. Only share content with a client or model when you have permission to do so.
+**Upgrading to 1.6.0** — Keep your current server entry and reconnect after updating the checkout. Existing edit-enabled registrations now also expose card, note and preset changes. See the [1.6 workflow guide](MCP_WORKFLOWS.md) for selection, approvals, authoring, FSRS reports and safe recovery.
+
+**Numeric ID lookups since 1.5.0** — ID tools now use an exact `tag_prefix` from your collection in place of `exam` and `bank`. For example, a tag `Practice::SetA::123` matches `{"question_ids":["123"], "tag_prefix":"Practice::SetA"}`. Use `browse_tags(id_branches=true)` to find the available paths without listing individual IDs. The server ships without question content, decks or mapping tables. Only share content with a client or model when you have permission to do so.
 
 ## Quick start
 
@@ -34,7 +36,7 @@ extract it, and open a terminal in the extracted folder.
 
 Setup creates an isolated `.venv-mcp` in the project folder, installs the MCP
 dependencies, and launches the actual server to verify tool discovery and index
-your collection. The first index can take a while. **Look for “Verified 15 tools” (18 with editing)
+your collection. The first index can take a while. **Look for “Verified 24 tools” (30 with editing)
 and check the note count and deck scope.** Keep the generated JSON private
 because it contains local paths. The client starts the server on demand, so you
 can close Terminal.
@@ -135,7 +137,7 @@ If you already registered this checkout in Codex, add `--replace-codex` to
 replace that entry after verification. Preserve the desired profile, deck and
 any custom `--cache-dir`. Replacement resets custom client settings for that
 entry. To return to read-only mode, repeat with `--replace-codex` and omit
-`--enable-edits` and `--anki-python`. For JSON clients omit both Codex flags.
+`--enable-edits`. You can keep `--anki-python` for native read tools. For JSON clients omit both Codex flags.
 Reconnect and check that `collection_status` reports the intended scope and
 `collection_writes` setting.
 
@@ -170,8 +172,7 @@ without restarting. The server also checks on the first tool call of a new
 session. Notes, card state and statistics share a snapshot. If the source goes
 offline, the server can still read a matching cache and report its timestamp.
 
-**To update**, run `git pull --ff-only` in the checkout, repeat the installation
-command with your original options and reconnect. For a ZIP install, use the
+**To update a clean checkout**, run `git pull --ff-only` after publication, then restart the client. Keep your original server arguments. If you already have the updated code, skip the pull. You do not need to register again. For a ZIP install, use the
 updated source in the same location. To inspect a Codex registration, run
 `codex mcp get ankiagent`. To disconnect it, run `codex mcp remove ankiagent`.
 If you want to switch profiles, remove the old registration first and rerun
@@ -208,6 +209,18 @@ Origin, and has no remote authentication. Do not publish or tunnel it.
 
 | Tool | Behavior |
 | --- | --- |
+| `select_cards` | Select exact card IDs or intersect note, ordinal, tag, deck, Browser, field, due and recall filters. Render clozes and reuse the selection ID. |
+| `inspect_collection` | Discover models, named fields, templates, decks, presets and local media inbox. |
+| `match_objectives` | Rank exact tags and conceptual candidates separately, map overlaps, retain card states and return a combined selection. |
+| `study_report` | Review activity, first-attempt retention, recorded times, new introductions, due workload, FSRS and preset information. |
+| `audit_cards` | Flag mechanical issues for review without changing notes. |
+| `get_note_images` | Retrieve up to 10 referenced images with a 10 MiB aggregate limit. |
+| `build_deck_package` | STDIO only. Export authored notes to a new APKG and test two isolated imports. |
+| `preview_changes` | Simulate card or note edits, deck changes, preset assignment or direct authoring on a temporary copy. |
+| `inspect_changes` | Page through exact proposed effects or unresolved conflicts. |
+| `apply_changes` | Editing only. Requires one-use preview ID, approved counts and explicit confirmation. |
+| `change_history` | Editing only. Check batches, backups and uncertain outcomes. |
+| `preview_undo` | Editing only. Preview a guarded inverse without deleting new notes, decks or media. |
 | `browse_decks` | Browse child decks or search by name. Counts include descendant cards, direct cards and suspended cards. |
 | `review_history` | Daily answers, recorded minutes and review pass rates by current deck and tag prefixes, for 1–366 days. |
 | `preview_deck_moves` | Build tag-based rules and report counts, exclusions, conflicts and examples. |

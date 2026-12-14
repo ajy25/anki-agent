@@ -409,8 +409,10 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(tools), {"collection_status", "collection_stats", "search_notes", "browse_tags",
                 "lookup_question_ids", "get_notes", "get_card_states", "get_note_image",
                 "browse_decks", "review_history", "preview_deck_moves", "inspect_deck_moves",
-                "study_gaps", "question_block_stats", "find_leech_cards"})
-            self.assertTrue(all(t.annotations.readOnlyHint for t in tools.values()))
+                "study_gaps", "question_block_stats", "find_leech_cards",
+                "select_cards", "inspect_collection", "study_report", "match_objectives", "audit_cards",
+                "preview_changes", "inspect_changes", "get_note_images", "build_deck_package"})
+            self.assertEqual({k for k,t in tools.items() if not t.annotations.readOnlyHint}, {"build_deck_package"})
             paths = await client.call_tool("browse_tags", {"id_branches": True, "deck": "Study", "limit": 1})
             self.assertFalse(paths.isError)
             self.assertEqual(paths.structuredContent, {
@@ -464,7 +466,7 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
         async with stdio_client(StdioServerParameters(**config, cwd=str(self.root))) as streams:
             async with ClientSession(*streams) as client:
                 await client.initialize()
-                self.assertEqual(len((await client.list_tools()).tools), 15)
+                self.assertEqual(len((await client.list_tools()).tools), 24)
                 self.assertFalse(db.exists())  # Negotiation does not wait for indexing.
                 status = await client.call_tool("collection_status", {})
                 self.assertEqual(status.structuredContent["notes"], 1)
@@ -480,7 +482,7 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(summary.structuredContent["unique_notes"], 1)
                 self.assertIsNone(summary.structuredContent["anki_query"])
         tools, status = await verify(config)
-        self.assertEqual((tools, status["notes"]), (15, 1))
+        self.assertEqual((tools, status["notes"]), (24, 1))
         service = RetrievalService(db, source.resolve(), deck_scope="")
         self.assertEqual(service.status()["notes"], 1)
         with closing(sqlite3.connect(db)) as con, con:
@@ -520,6 +522,12 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
                 good = await client.call_tool("get_note_image", {"guid": "a", "filename": "diagram.png"})
                 self.assertFalse(good.isError)
                 self.assertEqual(good.content[0].type, "image")
+                items = [{"guid":"a", "filename":"diagram.png"}] * 2
+                batch = await client.call_tool("get_note_images", {"requests":items})
+                self.assertFalse(batch.isError)
+                self.assertEqual(len(batch.content), 2)
+                oversized = await client.call_tool("get_note_images", {"requests":items*6})
+                self.assertTrue(oversized.isError)
                 for guid, filename in [("b", "diagram.png"), ("a", "escape.png"), ("a", "../outside.png")]:
                     bad = await client.call_tool("get_note_image", {"guid": guid, "filename": filename})
                     self.assertTrue(bad.isError)

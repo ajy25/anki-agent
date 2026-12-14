@@ -186,7 +186,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             "--collection", str(self.source), "--deck", "Study"], env=env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--enable-edits", json.loads(result.stdout)["mcpServers"]["ankiagent"]["args"])
-        self.assertIn("Verified 18 tools", result.stderr)
+        self.assertIn("Verified 30 tools", result.stderr)
 
     async def test_real_stdio_preview_apply_restart_undo(self):
         from mcp import ClientSession, StdioServerParameters
@@ -205,7 +205,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(*streams) as client:
                 await client.initialize()
                 tools = {t.name: t for t in (await client.list_tools()).tools}
-                self.assertEqual({k for k,t in tools.items() if not t.annotations.readOnlyHint}, {"apply_deck_moves"})
+                self.assertEqual({k for k,t in tools.items() if not t.annotations.readOnlyHint}, {"apply_deck_moves", "apply_changes", "build_deck_package"})
                 self.assertTrue((await call("collection_status"))["collection_writes"])
                 plan = await call("preview_deck_moves", source_deck="Study", create_missing_decks=True,
                                   rules=[{"tag_prefix":"FA::"+t,"destination":"Study::Systems::"+t}
