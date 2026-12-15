@@ -1,5 +1,6 @@
 """Check public download selection and project-site paths before deployment."""
 import importlib.util
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -74,6 +75,30 @@ class SiteBuildTests(unittest.TestCase):
                 self.assertNotIn("/releases/download/v1.5.0/", page)
                 self.assertIn('href="#mcp"', page)
                 self.assertIn("docs/MCP.md", page)
+
+    def test_independent_product_versions_and_install_paths(self):
+        source_version = (site.ROOT / "VERSION").read_text().strip()
+        with tempfile.TemporaryDirectory() as temporary:
+            site.build(Path(temporary), [release("1.5.1"), release("1.6.0", draft=True)])
+            page = (Path(temporary) / "index.html").read_text()
+            mcp = page.split('id="server-title">', 1)[1].split("</section>", 1)[0]
+            desktop = page.split('id="desktop-title">', 1)[1].split("</section>", 1)[0]
+            self.assertIn("Anki Agent MCP", mcp)
+            self.assertIn(f"Source version {source_version}", mcp)
+            self.assertIn('href="#mcp"', mcp)
+            self.assertNotIn(".dmg", mcp)
+            self.assertIn("Anki Agent Desktop", desktop)
+            self.assertIn("Version 1.5.1", desktop)
+            self.assertIn("/releases/download/v1.5.1/", desktop)
+            self.assertNotIn("/releases/download/v1.6.0/", page)
+
+    def test_read_only_setup_prompt_matches_readme(self):
+        readme = (site.ROOT / "README.md").read_text()
+        page = (site.ROOT / "site/public/index.html").read_text()
+        prompt = re.search(r'<blockquote id="install-prompt">(.*?)</blockquote>', page, re.S)[1]
+        self.assertIn("Use read-only mode", prompt)
+        self.assertIn("docs/MCP.md", prompt)
+        self.assertIn(f"```text\n{prompt}\n```", readme)
 
     def test_missing_assets_and_anchors_fail_validation(self):
         with tempfile.TemporaryDirectory() as temporary:

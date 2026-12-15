@@ -44,7 +44,7 @@ Edit `.env` with your own values:
 | --- | --- |
 | `LLM_PROVIDER` | `groq` (default) or `openrouter`. The source browser app also supports `openai`. |
 | `OPENROUTER_API_KEY` | Your [OpenRouter key](https://openrouter.ai/settings/keys), required only for `openrouter`. |
-| `LLM_MODEL` | Optional override; omit to use the provider default. See [available models](../README.md#models-and-pricing). |
+| `LLM_MODEL` | Optional override; omit to use the provider default. See [available models](https://ajy25.github.io/anki-agent/#pricing). |
 | `GROQ_API_KEY` | Your Groq API key from [the Groq console](https://console.groq.com/keys). |
 | `DECK_PATH` | The local `collection.anki2` path. On a typical Mac: `~/Library/Application Support/Anki2/User 1/collection.anki2`. Replace `User 1` with the actual profile name. |
 | `DECK_NAME` | Exact deck name from Anki; use `::` between parent and child names. Leave blank to include the entire collection. |

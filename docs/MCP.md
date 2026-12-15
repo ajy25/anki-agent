@@ -53,6 +53,12 @@ can close Terminal.
 Local registration requires a client that can launch a process on this computer.
 ChatGPT on the web does not load your local Codex settings.
 
+### Setup instructions for an assistant
+
+- Reuse an existing installation if possible. Check the client for an existing server before registering another one. Preserve other servers, profile settings and local paths. Ask about ambiguous profiles or decks.
+- Follow the quick start above. For Claude Code, pass only the generated `mcpServers.ankiagent` object as JSON to `claude mcp add-json ankiagent` in the intended workspace. Keep collection access read-only for a new installation.
+- Verify tool discovery, deck scope and note count. After reconnecting, call `collection_status` from the client. Report whether the connection works and any remaining manual steps without printing notes or private paths.
+
 ## Choose a profile or deck
 
 Setup uses your existing Anki Agent selection when available. Otherwise it

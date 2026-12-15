@@ -1,6 +1,6 @@
 # Set up Anki Agent on your Mac
 
-[Project home](../README.md) · [Models and pricing](../README.md#models-and-pricing)
+[Project home](../README.md) · [Models and pricing](https://ajy25.github.io/anki-agent/#pricing)
 
 ## 1. Sync your Anki deck
 
@@ -83,7 +83,7 @@ Try a question your deck covers, for example:
 
 Watch the answer appear, then click a citation to read the supporting card. Ask a follow-up question in the same chat. **Thinking** shows deck-search activity and any reasoning text the model provides.
 
-We recommend **GPT-6 Luna on OpenRouter** or **GPT-OSS 120B on Groq** for low-cost everyday studying. [Compare all models and costs](../README.md#models-and-pricing).
+We recommend **GPT-6 Luna on OpenRouter** or **GPT-OSS 120B on Groq** for low-cost everyday studying. [Compare all models and costs](https://ajy25.github.io/anki-agent/#pricing).
 
 ## Find cards with Search
 

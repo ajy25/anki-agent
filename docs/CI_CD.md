@@ -37,7 +37,7 @@ The release workflow creates an unpublished draft with a DMG, app ZIP and verifi
 3. As an alternative, push an annotated tag matching `VERSION` at the verified commit. This makes the tag public immediately. It triggers the same draft workflow with `--verify-tag`.
 4. The workflow validates the version, tests and builds the tagged or selected revision, and checks the downloaded files against the manifest and commit SHA. It stops on duplicate releases or drafts. A manual run also stops if the tag already exists.
 5. Open [Releases](https://github.com/ajy25/anki-agent/releases). Check the draft target, notes and three assets. Test the installer on a clean Apple silicon account before publication. A draft is visible only to people with the appropriate repository access.
-6. When ready, publish the prerelease and run **Actions → Website → Run workflow** on **main**. Verify the public download and setup guide from a signed-out browser.
+6. When ready, publish the prerelease and run **Actions → Website → Run workflow** on **main**. Verify the public download and setup guide from a signed-out browser. In `CHANGELOG.md`, replace the Unreleased heading with the GitHub release link and actual publication date. Group entries under **Anki Agent MCP** and **Anki Agent Desktop**, omitting products that did not change.
 
 The current automated workflow produces an Apple silicon preview with an ad-hoc signature. Apple notarization is not configured or required to create that preview. For the separate signed/notarized build path, see the [packaging instructions](../packaging/README.md#optional-developer-id-signing-and-apple-notarization).
 
