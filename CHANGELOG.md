@@ -2,7 +2,7 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
-## 1.6.0 — Unreleased
+## [1.6.0](https://github.com/ajy25/anki-agent/releases/tag/v1.6.0) — 2026-12-14
 
 ### Anki Agent MCP
 
