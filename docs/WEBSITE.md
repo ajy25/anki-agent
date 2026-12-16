@@ -1,6 +1,6 @@
 # GitHub Pages website
 
-The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demo and the dated price comparison under Desktop pricing. The demo shows Desktop 1.3.1.
+The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demo and the dated price comparison under Desktop pricing. The demo is a 30-second overview of MCP and Desktop.
 
 The MCP source version comes from `VERSION`. Desktop uses the latest published Mac installer, which can have an earlier version. Keep the assistant setup prompt identical in the README and the MCP section of the site.
 
@@ -8,9 +8,9 @@ The MCP source version comes from `VERSION`. Desktop uses the latest published M
 
 - `site/public/index.html` — page content and layout.
 - `site/public/style.css` — responsive styling.
-- `site/public/demo.mp4` — a short recording of the actual app using a sample deck.
-- `site/public/demo-poster.webp` and `demo.vtt` — a real app screenshot and walkthrough captions.
-- `site/DEMO.md` — recording provenance and update notes.
+- `site/public/demo.mp4` — a 30-second animated overview of Anki Agent MCP and Desktop.
+- `site/public/demo-poster.jpg` and `demo.vtt` — a still from the video and scene captions.
+- `site/DEMO.md` — video contents and update notes.
 - `site/public/icon.svg` — app logo.
 - `site/build.py` — dependency-free Python builder and internal-link checks.
 - `site/test_build.py` — tests for public download selection and build validation.

@@ -1,16 +1,22 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:02.000
-Search the sample deck for active recall
+00:00:00.000 --> 00:00:03.000
+What if you could talk to your Anki deck?
 
-00:00:02.000 --> 00:00:05.581
-Ask the tutor for an explanation with card citations
+00:00:03.000 --> 00:00:06.000
+Anki Agent MCP connects Anki to ChatGPT
 
-00:00:05.581 --> 00:00:08.590
-The answer includes a clickable card citation
+00:00:06.000 --> 00:00:11.000
+Find your weakest subject by card maturity
 
-00:00:08.590 --> 00:00:13.497
-Click [1] to highlight the matching source card
+00:00:11.000 --> 00:00:16.000
+Match a lecture PDF to the AnKing cards that cover it
 
-00:00:13.497 --> 00:00:16.899
-Expand Thinking to inspect the deck activity
+00:00:16.000 --> 00:00:21.000
+Preview a card move, approve it, and undo if needed
+
+00:00:21.000 --> 00:00:25.000
+Anki Agent Desktop: Deep Search by question ID and Tutor answers with source cards
+
+00:00:25.000 --> 00:00:30.000
+Anki Agent: free and open source
