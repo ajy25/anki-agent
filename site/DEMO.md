@@ -1,6 +1,6 @@
 # Demo video
 
-`public/demo.mp4` is a 30-second animated overview of Anki Agent, added on 2026-12-15 (1920×1080, H.264, 60 fps, no audio). It replaces the earlier 17-second screen recording of Desktop 1.3.1.
+`public/demo.mp4` is a 30-second animated overview of Anki Agent, added on 2026-12-15 (1920×1080, H.264, 60 fps, AAC stereo). It replaces the earlier 17-second screen recording of Desktop 1.3.1.
 
 Scenes, matching `public/demo.vtt`:
 
@@ -12,8 +12,8 @@ Scenes, matching `public/demo.vtt`:
 6. 21–25 s: Anki Agent Desktop with Deep Search by question ID and a Tutor answer linked to its source card.
 7. 25–30 s: Closing title with the website address.
 
-The video is a motion-graphics illustration, not a screen recording. The card counts, percentages and question IDs are placeholders, and each data scene is labeled "Illustrative study data" on screen. No personal collection, API key or credentials appear.
+The animation uses sample card counts, percentages and question IDs. It contains no personal collection data, API keys or credentials.
 
-`public/demo-poster.jpg` is the frame at 2.5 s. The video has no audio; `public/demo.vtt` supplies scene captions.
+`public/demo-poster.jpg` is the frame at 2.5 s. `public/demo.vtt` supplies scene captions.
 
-To update the demo, replace the MP4, poster and captions together. Change the `?v=` query on all three in `public/index.html` so browsers fetch the new files, and update this note.
+To update the demo, replace the MP4, poster and captions together. Change the `?v=` query on all three in `public/index.html` so browsers fetch the new files, and update this note. Upload the same MP4 as a GitHub attachment and replace the standalone video URL near the top of `README.md`.

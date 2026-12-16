@@ -7,6 +7,10 @@ Anki Agent offers **two independent products**. Sync Anki on your computer, then
 | **Anki Agent MCP** | In your own AI assistant. Search cards, check progress and build decks from lecture notes. | [Install with an assistant](#install-with-an-assistant) |
 | **Anki Agent Desktop** | In a Mac app. Browse search results and ask a tutor that cites your cards. | [Download for Mac](https://ajy25.github.io/anki-agent/#download) |
 
+https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e
+
+[Watch the 30-second demo with captions](https://ajy25.github.io/anki-agent/#demo)
+
 ## Anki Agent MCP
 
 The local Model Context Protocol (MCP) server connects your assistant to Anki. It works with Anki closed. You don’t need Anki Agent Desktop or a separate model API key.
@@ -38,7 +42,7 @@ Use **Search** to find cards by keyword, tag or question ID. Ask **Tutor** a que
 
 Keyword and ID searches stay local. Tutor and AI search can send questions and card text to your provider. In Desktop 1.6.1 and later, finish syncing and quit Anki before moving cards or undoing a move. Desktop backs up your collection first.
 
-[Watch the demo](https://ajy25.github.io/anki-agent/#demo) · [Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](https://ajy25.github.io/anki-agent/#pricing)
+[Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](https://ajy25.github.io/anki-agent/#pricing)
 
 ## Project
 
