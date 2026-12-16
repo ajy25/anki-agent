@@ -1,0 +1,79 @@
+"""Read Desktop previews locally and delegate confirmed changes to native Anki."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from .anki_runtime import WORKER, native_runtime
+from .collection_source import read_collection
+from .settings import data_dir
+
+
+class CollectionError(RuntimeError):
+    """The collection is unavailable or the change was verifiably rejected."""
+
+
+@dataclass
+class Snapshot:
+    path: Path
+    identity: list
+    decks: set[str]
+    cards: dict[int, dict]
+
+
+def runtime() -> str:
+    try:
+        return native_runtime(None)
+    except ValueError as exc:
+        raise CollectionError(str(exc)) from exc
+
+
+def snapshot(path: Path, *, nids=None, card_ids=None) -> Snapshot:
+    path = path.expanduser().resolve()
+    if path.name != "collection.anki2" or not path.is_file():
+        raise CollectionError("Select a local collection.anki2 in Setup to move or restore cards.")
+    column, ids = ("c.nid", nids) if nids is not None else ("c.id", card_ids or [])
+    cards = {}
+    try:
+        with read_collection(path) as (con, decks, identity):
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start+500]
+                marks = ",".join("?" for _ in chunk)
+                rows = con.execute(f"""SELECT c.id,c.nid,n.guid,c.did,c.queue,c.odid
+                    FROM cards c JOIN notes n ON n.id=c.nid WHERE {column} IN ({marks})""", chunk)
+                for cid, nid, guid, did, queue, odid in rows:
+                    if did not in decks:
+                        raise CollectionError("Missing deck. Finish syncing and try again.")
+                    cards[cid] = {"card_id": cid, "nid": nid, "guid": guid, "from": decks[did],
+                                  "suspended": queue == -1, "filtered": bool(odid)}
+        return Snapshot(path, identity, set(decks.values()), cards)
+    except (ValueError, OSError) as exc:
+        raise CollectionError(str(exc)) from exc
+
+
+def apply(view: Snapshot, destinations: dict[int, str], *, suspension=None) -> None:
+    if not destinations:
+        return
+    python = runtime()
+    record = {"collection": str(view.path), "scope": "", "identity": view.identity,
+              "moves": [dict(view.cards[cid], to=name) for cid, name in destinations.items()],
+              "new_decks": sorted(set(destinations.values()) - view.decks), "status": "pending"}
+    if suspension is not None:
+        record["suspension"] = suspension
+    root = data_dir() / "desktop-changes"
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = Path(tempfile.mkdtemp(dir=root)) / "record.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        subprocess.run([python, "-I", str(WORKER), str(path)], capture_output=True, timeout=180)
+    except OSError as exc:
+        raise CollectionError(f"Could not prepare the backup or start Anki. {exc}") from exc
+    # Timeouts, unreadable responses and unfinished records must retain recovery history.
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if saved["status"] in ("rejected", "rolled_back"):
+        raise CollectionError(saved["error"])
+    if saved["status"] != "applied":
+        raise RuntimeError("Unverified native change.")

@@ -5,6 +5,14 @@ import shutil
 import subprocess
 import sys
 
+if __name__ == "__main__" and not all((Path(__file__).resolve().parent / name).is_file() for name in (
+    "run_mcp.py", "requirements-mcp.txt", "ankiagent/mcp_setup.py", "ankiagent/mcp_server.py",
+    "ankiagent/anki_runtime.py", "ankiagent/native_moves.py", "ankiagent/native_workspace.py",
+    "ankiagent/mcp_workspace.py", "ankiagent/collection_source.py", "ankiagent/retrieval.py",
+)):
+    sys.exit("Incomplete checkout. Clone https://github.com/ajy25/anki-agent.git or extract its full source ZIP. "
+             "Run install_mcp.py from the repository. Do not download individual Python files.")
+
 from ankiagent.mcp_setup import parse_args
 
 ROOT = Path(__file__).resolve().parent
@@ -50,11 +58,11 @@ if __name__ == "__main__":
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"AnkiAgent setup failed. {error}")
     # Keep relative collection/cache arguments relative to the invoking directory.
-    for option in ("collection", "cache_dir", "anki_python"):
+    for option in ("collection", "cache_dir", "anki_python", "antigravity_config"):
         if getattr(args, option):
             path = Path(os.path.expandvars(getattr(args, option))).expanduser()
             # Preserve the venv interpreter link so Python finds pyvenv.cfg.
-            setattr(args, option, str(path.absolute() if option == "anki_python" else path.resolve()))
+            setattr(args, option, str(path.absolute() if option in ("anki_python", "antigravity_config") else path.resolve()))
     command = [PYTHON, "-m", "ankiagent.mcp_setup"]
     for key, value in vars(args).items():
         flag = "--" + key.replace("_", "-")

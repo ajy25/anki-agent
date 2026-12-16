@@ -105,7 +105,7 @@ Expand **How do the search options differ?** below the search box for a reminder
 - **Start a new conversation:** click **Clear chat**. Tutor settings include the option to clear history when the app closes or opens.
 - **After syncing new cards**, choose **Search → Refresh deck** in 1.5.0. With 1.4.0, quit with **Command-Q** and reopen the app.
 - **Optional shortcut:** enable **Control + Option + Space** in Setup to show or hide the app. The clear-history preference controls whether reopening starts a fresh conversation.
-- **Move search results to a deck** by choosing **Move to deck…**, entering a destination, reviewing the cards and confirming. Open **Recent changes** in that dialog to undo a change. For moves and undo, install [AnkiConnect](https://ankiweb.net/shared/info/2055492159) and leave the matching Anki profile open. Search and Tutor work without the add-on.
+- **Move search results to a deck** after syncing and quitting Anki. Choose **Move to deck…**, enter a destination, review the cards and confirm. Open **Recent changes** in that dialog to undo a change. Version 1.6.1 uses Anki’s own runtime. Keep Anki closed through verification. If the runtime is missing, launch Anki once to finish installation, then quit it. Custom installations can set `ANKIAGENT_ANKI_PYTHON` to the compatible Anki Python executable.
 
 ## Update the app
 
@@ -128,7 +128,7 @@ Quit Anki Agent, download the new `.dmg`, and drag the app into Applications. Ch
 
 ## Where your data goes
 
-- Your Anki collection stays on your Mac. Search and Tutor are read-only. You can move cards manually and undo previous changes through AnkiConnect.
+- Your Anki collection stays on your Mac. Search and Tutor are read-only. Manual moves and undo save a verified collection backup in the app data folder under `desktop-changes`. These local backups contain private study data and take up disk space.
 - Questions, conversation context, and relevant card text are sent to the service for the model you select. OpenRouter routes these requests to its model providers. Your account’s routing and data policies apply; Anki Agent does not enforce zero data retention.
 - Keys are stored as plain text in `~/Library/Application Support/Anki Agent/.env`, with access restricted to your Mac account. Keep this file private. The app does not use Keychain.
 - Settings, the search index, and logs are stored in the same Anki Agent folder.

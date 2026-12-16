@@ -14,6 +14,8 @@ from pathlib import Path
 import sys
 from urllib.parse import unquote
 
+from .anki_runtime import native_runtime
+
 
 INSTRUCTIONS = """Search this user's Anki collection at the NOTE level.
 Start with collection_status. If source_changed is true, call collection_status
@@ -55,6 +57,9 @@ def create_server(service, port: int = 8766, *, edit_python=None, reader=None, l
     from .study import StudyTools
 
     from .mcp_workspace import Workspace
+    if not local and edit_python:
+        raise ValueError("Collection editing requires local STDIO.")
+    service.edits_enabled = bool(edit_python)
     if not reader and not edit_python:
         try:
             reader = native_runtime(None)
@@ -67,9 +72,9 @@ def create_server(service, port: int = 8766, *, edit_python=None, reader=None, l
     organizer = Organizer(service, edit_python)
     instructions = INSTRUCTIONS + (
         "Editing enabled. Ask the user to quit Anki and expressly approve the exact preview in chat. "
-        "Only then call apply_deck_moves with the exact preview ID and count. Undo also requires preview "
+        "Only then call the matching apply tool with the exact preview ID and counts. Undo also requires preview "
         "and approval. Never retry an uncertain write. Inspect deck_change_history first."
-        if edit_python else "Read-only. Previews cannot change Anki. Edits require opt-in --enable-edits.")
+        if edit_python else "Collection writes are disabled. Never attempt to bypass these permissions.")
     instructions += (
         " Use select_cards for exact cards, inspect_collection for models and options, "
         "match_objectives for lexical coverage, study_report for reviews and native FSRS, "
@@ -172,30 +177,30 @@ def create_server(service, port: int = 8766, *, edit_python=None, reader=None, l
     return server
 
 
-def native_runtime(python: str | None) -> str:
-    worker = Path(__file__).with_name("native_moves.py")
-    if python:
-        options = [Path(python).expanduser().absolute()]
-    else:
-        options = [Path.home() / "Library/Application Support/AnkiProgramFiles/.venv/bin/python",
-                   Path(sys.executable)]
-    for exe in options:
-        if exe.is_file():
-            try:
-                check = subprocess.run([str(exe), "-I", str(worker), "--check"],
-                                       capture_output=True, timeout=20)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if check.returncode == 0:
-                return str(exe)
-    raise ValueError("Anki's Python runtime was not found. Pass --anki-python with the Python executable "
-                     "from a compatible Anki installation. Read-only tools work without it.")
+def edits_requested(args, path):
+    """Only a local native collection can be edited. Explicit opt-in is strict."""
+    from .parse import looks_like_anki_collection
+
+    eligible = (getattr(args, "transport", "stdio") == "stdio"
+                and path.suffix == ".anki2" and looks_like_anki_collection(path))
+    if getattr(args, "enable_edits", False) and not eligible:
+        raise ValueError("--enable-edits requires local STDIO and an available native .anki2 collection.")
+    return eligible and not getattr(args, "read_only", False)
+
+
+def edit_runtime(python):
+    try:
+        return native_runtime(python)
+    except ValueError as error:
+        raise ValueError(f"{error} Use --anki-python to specify it or --read-only for search only.") from error
 
 
 def add_source_options(parser):
-    parser.add_argument("--enable-edits", action="store_true",
-                        help="Opt into guarded native collection edits (local STDIO only).")
-    parser.add_argument("--anki-python", help="Python executable for native Anki operations. Does not enable editing.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--enable-edits", action="store_true",
+                      help="Require guarded editing (default for local native collections).")
+    mode.add_argument("--read-only", action="store_true", help="Disable collection writes.")
+    parser.add_argument("--anki-python", help="Python executable for native Anki operations.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--collection", help="Path to collection.anki2 or a supported TSV export.")
     source.add_argument("--profile", help="Anki profile name, e.g. 'User 1'.")
@@ -242,7 +247,7 @@ def configure(args):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Run AnkiAgent MCP (read-only by default).")
+    ap = argparse.ArgumentParser(description="Run AnkiAgent MCP (guarded local edits by default).")
     add_source_options(ap)
     ap.add_argument("--rebuild", action="store_true", help="Rebuild the local search cache on first use.")
     ap.add_argument("--status", action="store_true", help="Prepare the index, print status, and exit.")
@@ -256,16 +261,10 @@ def main(argv=None) -> int:
             # Fail before a potentially expensive index build if the extra is absent.
             import mcp.server.fastmcp  # noqa: F401
         service = configure(args)
-        edit_python = None
-        if args.enable_edits:
-            if args.transport != "stdio" or not args.collection or args.deck is None:
-                raise ValueError("Editing requires STDIO, explicit --collection and --deck. Use install_mcp.py --enable-edits.")
-            from .parse import looks_like_anki_collection
-            if service.collection_path.suffix != ".anki2" or not looks_like_anki_collection(service.collection_path):
-                raise ValueError("Editing requires an available native .anki2 collection.")
-            edit_python = native_runtime(args.anki_python)
-            service.edits_enabled = True
+        edit_python = edit_runtime(args.anki_python) if edits_requested(args, service.collection_path) else None
         reader = native_runtime(args.anki_python) if args.anki_python and not edit_python else None
+        service.edits_enabled = bool(edit_python)
+        service.native_available = bool(edit_python or reader)
         if args.status:
             print(json.dumps(service.status(), indent=2))
         else:

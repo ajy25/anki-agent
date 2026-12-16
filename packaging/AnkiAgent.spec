@@ -1,4 +1,4 @@
-# A native, self-contained app. Only public UI assets are bundled as data.
+# A native, self-contained app. Include the isolated worker as a script for Anki’s Python.
 import os
 from pathlib import Path
 import platform
@@ -11,7 +11,8 @@ notices = [(str(root / "LICENSE"), ".")]
 for package in ("flask", "groq", "openai", "python-dotenv", "bleach", "pywebview", "pyobjc-core"):
     notices.extend(copy_metadata(package))
 analysis = Analysis([str(root / "desktop_entry.py")], pathex=[str(root)], binaries=[],
-    datas=[(str(root / "ankiagent" / "templates"), "ankiagent/templates"),
+    datas=[(str(root / "ankiagent" / "native_moves.py"), "ankiagent"),
+           (str(root / "ankiagent" / "templates"), "ankiagent/templates"),
            (str(root / "ankiagent" / "static"), "ankiagent/static"), *notices],
     hiddenimports=["ankiagent.app", "ankiagent.ingest", "ankiagent.llm", "ankiagent.search",
                    "webview.platforms.cocoa", "ankiagent.hotkeys"],

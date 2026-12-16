@@ -157,6 +157,72 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             return con.execute("SELECT c.id,n.guid,n.tags,d.name,c.queue,c.type,c.due,c.ivl,c.reps,c.lapses "
                                "FROM cards c JOIN decks d ON c.did=d.id JOIN notes n ON c.nid=n.id ORDER BY c.id").fetchall()
 
+    async def test_desktop_move_undo_and_legacy_suspension(self):
+        from ankiagent import ingest, organize, desktop_collection
+        env = {"ANKIAGENT_DATA_DIR": str(self.root / "desktop"), "ANKIAGENT_ANKI_PYTHON": self.python}
+        before = self.states()
+        cards = desktop_collection.snapshot(self.source, card_ids=[r[0] for r in before]).cards
+        nids = [c["nid"] for c in cards.values()]
+        with (patch.dict(os.environ, env), patch.object(ingest, "DECK_PATH", self.source),
+              patch.object(ingest, "DECK_NAME", "Study"), patch.object(organize, "_sync_cache")):
+            target = "Study::Systems::Mixed"
+            plan = organize.preview_move(nids, target)
+            self.assertEqual(plan["cards_to_move"], 3)
+            self.assertEqual(self.states(), before)
+            moved = await asyncio.to_thread(organize.move_notes, nids, target, preview_id=plan["preview_id"])
+            self.assertTrue(all(row[3].replace(chr(31), "::") == target for row in self.states()))
+            self.assertEqual(len(list(self.root.rglob("*.colpkg"))), 1)
+            restored = await asyncio.to_thread(organize.undo_move, moved["id"])
+            self.assertEqual(restored["restored"], 3)
+            self.assertEqual(self.states(), before)
+            self.assertEqual(len(list(self.root.rglob("*.colpkg"))), 2)
+            cid = next(k for k, v in cards.items() if v["suspended"])
+            for action, expected in [("suspend", False), ("unsuspend", True)]:
+                organize._write_history([dict(id="legacy", collection=str(self.source), action=action,
+                                              status="done", cards=[cid])])
+                await asyncio.to_thread(organize.undo_move, "legacy")
+                self.assertEqual(desktop_collection.snapshot(self.source, card_ids=[cid]).cards[cid]["suspended"],
+                                 expected)
+
+    async def test_desktop_refuses_locked_collection(self):
+        from ankiagent import desktop_collection
+        before = self.states()
+        cid = before[0][0]
+        view = desktop_collection.snapshot(self.source, card_ids=[cid])
+        hold_open = ("import sys; from anki.collection import Collection; "
+                     "col = Collection(sys.argv[1]); print('ready', flush=True); input(); col.close()")
+        with (patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root),
+                                     "ANKIAGENT_ANKI_PYTHON": self.python}),
+              subprocess.Popen([self.python, "-I", "-c", hold_open, str(self.source)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc):
+            try:
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
+                with self.assertRaisesRegex(desktop_collection.CollectionError, "Quit Anki"):
+                    await asyncio.to_thread(desktop_collection.snapshot, self.source, card_ids=[cid])
+                with self.assertRaisesRegex(desktop_collection.CollectionError, "Quit Anki"):
+                    await asyncio.to_thread(desktop_collection.apply, view, {cid: "New"})
+            finally:
+                proc.communicate(input="\n", timeout=10)
+        self.assertEqual(self.states(), before)
+        self.assertEqual(list(self.root.rglob("*.colpkg")), [])
+
+    async def test_raw_server_defaults_and_explicit_read_only_setup(self):
+        import sys
+        env = {**os.environ, "ANKIAGENT_DATA_DIR": str(self.root / "data"), "ANKIAGENT_ANKI_PYTHON": self.python}
+        def run(*args):
+            result = subprocess.run([sys.executable, *args, "--collection", str(self.source), "--deck", "Study"],
+                                    env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout), result.stderr
+        before = self.states()
+        for flags, expected in [((), True), (("--read-only",), False), (("--transport", "streamable-http"), False)]:
+            status, _ = await asyncio.to_thread(run, "run_mcp.py", "--status", *flags)
+            self.assertIs(status["collection_writes"], expected)
+        config, log = await asyncio.to_thread(run, "-m", "ankiagent.mcp_setup", "--read-only")
+        self.assertIn("--read-only", config["mcpServers"]["ankiagent"]["args"])
+        self.assertIn("Verified 24 tools", log)
+        self.assertEqual(self.states(), before)
+
     async def test_native_rollback_after_second_destination_fails(self):
         # Inject a failure only in a private copy of the helper used on a throwaway collection.
         import ankiagent.mcp_organize as organize
@@ -182,7 +248,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         env = {**os.environ, "ANKIAGENT_DATA_DIR": str(self.root / "data")}
         env.pop("DECK_PATH", None)
         result = await asyncio.to_thread(subprocess.run, [
-            sys.executable, "-m", "ankiagent.mcp_setup", "--enable-edits", "--anki-python", self.python,
+            sys.executable, "-m", "ankiagent.mcp_setup", "--anki-python", self.python,
             "--collection", str(self.source), "--deck", "Study"], env=env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--enable-edits", json.loads(result.stdout)["mcpServers"]["ankiagent"]["args"])
@@ -194,7 +260,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         from ankiagent.mcp_setup import client_config
         from argparse import Namespace
         config = client_config(Namespace(collection=str(self.source), profile=None, deck="Study",
-                                         cache_dir=str(self.root / "cache"), enable_edits=True, anki_python=self.python))
+                                         cache_dir=str(self.root / "cache"), anki_python=self.python))
         params = StdioServerParameters(**config)
         before = self.states()
         async def call(name, **kwargs):

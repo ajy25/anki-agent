@@ -92,11 +92,13 @@ class SiteBuildTests(unittest.TestCase):
             self.assertIn("/releases/download/v1.5.1/", desktop)
             self.assertNotIn("/releases/download/v1.6.0/", page)
 
-    def test_read_only_setup_prompt_matches_readme(self):
+    def test_agent_setup_prompt_matches_readme(self):
         readme = (site.ROOT / "README.md").read_text()
         page = (site.ROOT / "site/public/index.html").read_text()
         prompt = re.search(r'<blockquote id="install-prompt">(.*?)</blockquote>', page, re.S)[1]
-        self.assertIn("Use read-only mode", prompt)
+        for instruction in ("full repo", "Never download individual Python files", "install_mcp.py",
+                            "guarded writes enabled", "collection_status", "Leave my cards unchanged"):
+            self.assertIn(instruction, prompt)
         self.assertIn("docs/MCP.md", prompt)
         self.assertIn(f"```text\n{prompt}\n```", readme)
 

@@ -2,6 +2,19 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
+## [1.6.1](https://github.com/ajy25/anki-agent/releases/tag/v1.6.1) — 2026-12-15
+
+### Anki Agent MCP
+
+- **Changed** — Local native collections allow edits by default. Use `--read-only` to disable writes, including on existing connections. Changes still require a preview and approval.
+- **Added** — The installer can register verified connections with Claude Code and Antigravity. The assistant setup guide covers full checkouts and connection checks.
+
+### Anki Agent Desktop
+
+- **Fixed** — Tutor displays questions, streamed replies and saved conversations again. Citations remain clickable.
+- **Fixed** — The Mac package check now loads the launcher and Settings menu so an incomplete build fails before distribution.
+- **Changed** — Move and Undo use the native Anki runtime and back up the collection before writing. Sync and quit Anki first.
+
 ## [1.6.0](https://github.com/ajy25/anki-agent/releases/tag/v1.6.0) — 2026-12-14
 
 ### Anki Agent MCP
@@ -23,7 +36,7 @@ Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the
 
 ### Anki Agent MCP
 
-- **Added** — Run `python3 install_mcp.py` to choose a profile, install dependencies and verify the connection. Add `--codex` to register with the Codex CLI. AnkiConnect is unnecessary.
+- **Added** — Run `python3 install_mcp.py` to choose a profile, install dependencies and verify the connection. Add `--codex` to register with the Codex CLI.
 - **Added** — Browse tags and decks, search notes, inspect images and check daily activity. Compare maturity by topic, count cards for a block of IDs or find cards with frequent lapses.
 - **Added** — Preview moves by tag in read-only mode. Optional editing uses Anki’s native API with a backup, verification and a separate undo preview.
 - **Upgrade** — Restart the client. Use `browse_tags(id_branches=true)` and pass a matching `tag_prefix` to `lookup_question_ids`. This replaces the old `exam` and `bank` parameters.
@@ -39,7 +52,7 @@ Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the
 ### Anki Agent Desktop
 
 - **Added** — OpenRouter support for GPT-6 Luna, Gemini 3.8 Flash and Gemini 3.5 Flash Lite alongside Groq. Both services support streaming, citations and search. Setup accepts one or both keys with separate tests. The model menu groups models by provider.
-- **Added** — Experimental Organize actions through AnkiConnect. Preview cards and images before moving, suspending or unsuspending cards. Move search results to another deck and undo actions in **Recent changes**. Setup guidance includes a connection check.
+- **Added** — Experimental Organize actions. Preview cards and images before moving, suspending or unsuspending cards. Move search results to another deck and undo actions in **Recent changes**. Setup guidance includes a connection check.
 - **Added** — Tutor text size, custom instructions, restore defaults and a chat history preference that also applies to the global shortcut. Search modes now have explanations and a comparison guide.
 - **Changed** — Keys moved from Keychain to a plaintext `.env` file restricted to your Mac account. Keys persist across updates. The native AI model menu now focuses the in-app dropdown.
 - **Changed** — Built-in examples use generic topics. The website and guides cover both providers, pricing, search, release status and troubleshooting. The license and contributors file credit Andrew Yang, Saajan Patel and Kevin Zhang.

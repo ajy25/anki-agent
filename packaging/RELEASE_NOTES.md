@@ -1,20 +1,23 @@
-# Anki Agent 1.6.0
+# Anki Agent 1.6.1
 
-This update expands the local MCP server for working with Anki from an assistant.
+## Anki Agent Desktop
 
-- Select individual clozes, reuse a card list across tools and resolve overlapping tag rules before moving cards.
-- Preview changes to flags, suspension, fields, tags, deck names and preset assignments.
-- Build lecture decks with embedded images and test them in isolation. Update generated notes by stable external ID.
-- Check lecture coverage, possible duplicates, first-attempt retention, due counts and Anki’s FSRS estimates.
+- Fixed blank Tutor messages for questions, streaming responses and saved chats.
+- Move and Undo now use Anki’s own runtime. **Sync and quit Anki first.** Anki Agent verifies a collection backup before each change and checks the result afterward.
+- Mac builds now check that the launcher and Settings menu load before the installer is distributed.
 
-## Upgrade the MCP server
+## Anki Agent MCP
 
-Keep your existing configuration, update the source in place and reconnect your client. Existing edit-enabled connections gain new write tools. Keep approval prompts enabled and review each preview. For collection reads only, omit `--enable-edits`. The [MCP workflow guide](https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md) covers setup, usage, limitations and recovery.
+**Local native collections now allow edits by default.** This includes existing STDIO connections without an access flag. To keep read-only access, add `--read-only` and remove any `--enable-edits` flag before restarting. HTTP and text exports stay read-only.
+
+Review each preview before approving a change or undo. Keep client approval prompts enabled. The installer checks the connection without editing cards.
+
+For a new installation, use the full repository. Run `python3 install_mcp.py --claude` for Claude Code, `--antigravity` for Antigravity or `--codex` for Codex. See the [setup guide](https://github.com/ajy25/anki-agent/blob/v1.6.1/docs/MCP.md#quick-start) for other clients. Existing users can update their checkout, reconnect and verify `collection_status`.
 
 ## Apple silicon Mac preview
 
-The desktop app and MCP server install separately. For the Mac app, quit the previous copy, open the DMG under Assets and drag Anki Agent into Applications. The ZIP is an alternative. Saved keys and preferences live outside the app. This Apple silicon preview uses an ad-hoc signature and is not notarized by Apple. See the [first-open instructions](https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md).
+The desktop app and MCP server install separately. For the Mac app, quit the previous copy, open the DMG under Assets and drag Anki Agent into Applications. The ZIP is an alternative. Saved keys and preferences live outside the app. This Apple silicon preview uses an ad-hoc signature and is not notarized by Apple. See the [first-open instructions](https://github.com/ajy25/anki-agent/blob/v1.6.1/docs/MAC_SETUP.md).
 
-[Changelog](https://github.com/ajy25/anki-agent/blob/main/CHANGELOG.md) · [Search guide](https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md)
+[Changelog](https://github.com/ajy25/anki-agent/blob/v1.6.1/CHANGELOG.md) · [Search guide](https://github.com/ajy25/anki-agent/blob/v1.6.1/docs/SEARCH.md)
 
 Contributors include Andrew Yang, Saajan Patel and Kevin Zhang.

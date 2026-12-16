@@ -7,6 +7,10 @@ import tempfile
 
 
 def smoke_test(report: Path):
+    # Normal startup depends on the launcher even when the backend tests pass.
+    from launcher import main, settings_menu
+    from PyObjCTools import AppHelper
+    assert callable(main) and callable(AppHelper.callAfter) and settings_menu()
     from werkzeug.test import Client
     from werkzeug.wrappers import Response
     from ankiagent.desktop import DesktopManager, create_desktop_app
@@ -88,7 +92,10 @@ def smoke_test(report: Path):
         assert ids.status_code == 200 and ids.get_json()["total"] == 1, ids.data
         ids.close()
         page.close()
-    report.write_text(json.dumps({"ok": True, "architecture": __import__("platform").machine(), "setup": True, "native_webview_module": True, "headless": True, "local_search": True, "indexing": True, "deck_switching": True, "source_read_only": True, "openrouter": True}))
+    report.write_text(json.dumps({"ok": True, "architecture": __import__("platform").machine(),
+                                  "launcher": True, "setup": True, "native_webview_module": True,
+                                  "headless": True, "local_search": True, "indexing": True,
+                                  "deck_switching": True, "source_read_only": True, "openrouter": True}))
 
 
 if __name__ == "__main__":

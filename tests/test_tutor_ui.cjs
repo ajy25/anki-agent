@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const marked = require("../ankiagent/static/marked.min.js");
 const source = fs.readFileSync(path.join(__dirname, "../ankiagent/static/app.js"), "utf8")
   .replace(/boot\(\);\s*$/, "");
 
@@ -27,7 +28,7 @@ function fixture({ render = false, storage = new Map() } = {}) {
     document: { querySelector: node }, console, AbortController,
     localStorage: {getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
       removeItem: (key) => storage.delete(key)},
-    TextDecoder, setTimeout, clearTimeout,
+    TextDecoder, setTimeout, clearTimeout, marked,
     performance, URLSearchParams,
     fetch: (url, options = {}) => new Promise((resolve, reject) => requests.push({
       url, payload: options.body ? JSON.parse(options.body) : null, signal: options.signal, reject,
@@ -144,6 +145,55 @@ test("Only Tutor history survives reopening with saved legacy actions", () => {
   assert.deepEqual(reopened.state().tutorMessages, []);
 });
 
+test("Tutor displays the question, live reply, and final formatted answer in chat", async () => {
+  const f = fixture({render: true});
+  const chat = f.node("#tutor-messages");
+  f.run("renderNote = () => ({dataset: {}})");
+  const pending = f.send("Explain <this> card");
+  assert.match(chat.innerHTML, /tutor-bubble"><p>Explain &lt;this&gt; card<\/p>/);
+  assert.match(chat.innerHTML, /data-tutor-live>[\s\S]*tutor-bubble[\s\S]*tutor-stream-answer/);
+  assert.match(chat.innerHTML, /tutor-typing/);
+  const stream = f.requests[0].respondStream();
+  stream.event("answer_delta", {text: "Partial <answer>"});
+  await new Promise(setImmediate);
+  f.run("renderTutorMessages()");
+  assert.match(chat.innerHTML, /tutor-stream-answer">Partial &lt;answer&gt;<\/div>/);
+  stream.event("done", {answer: "**Final answer** [1]", sources: [{ref: 1, cited: true}], debug: {thinking: []}});
+  await pending;
+  assert.match(chat.innerHTML, /Explain &lt;this&gt; card/);
+  assert.match(chat.innerHTML, /tutor-thinking" data-message-index="1"/);
+  assert.match(chat.innerHTML, /<strong>Final answer<\/strong>/);
+  assert.match(chat.innerHTML, /class="cite" data-ref="1"/);
+  assert.doesNotMatch(chat.innerHTML, /tutor-typing|Partial|data-tutor-live/);
+});
+
+test("Tutor displays stopped replies and request errors", async () => {
+  const f = fixture({render: true});
+  const chat = f.node("#tutor-messages");
+  const pending = f.send("Question");
+  const stream = f.requests[0].respondStream();
+  stream.event("answer_delta", {text: "Partway through"});
+  await new Promise(setImmediate);
+  f.run("stopTutor()");
+  await pending;
+  assert.match(chat.innerHTML, /Partway through[\s\S]*tutor-stopped">Stopped/);
+  const retry = f.send("Continue");
+  f.requests[1].respond({error: "Provider unavailable"});
+  await retry;
+  assert.match(chat.innerHTML, /Provider unavailable/);
+});
+
+test("Tutor displays HTML as text and keeps image references inert", async () => {
+  const f = fixture({render: true});
+  const pending = f.send("Card");
+  f.requests[0].respond({answer: "Example <b>literal</b> ![diagram](https://example.com/chart.png)"});
+  await pending;
+  const html = f.node("#tutor-messages").innerHTML;
+  assert.match(html, /&lt;b&gt;literal&lt;\/b&gt;/);
+  assert.match(html, /diagram/);
+  assert.doesNotMatch(html, /<img|<b>/);
+});
+
 test("Tutor ignores any change proposals in a response", async () => {
   const f = fixture({render:true});
   const pending = f.send("Move cards");
@@ -211,7 +261,7 @@ test("A stale settings load cannot overwrite a reopened editor", async () => {
   assert.equal(f.node("#tutor-system-prompt").value, "Current");
 });
 
-test("Tutor does not check AnkiConnect or display Organize setup", () => {
+test("Tutor does not check the desktop move backend or display Organize setup", () => {
   const f = fixture();
   f.run("renderTutor()");
   assert.equal(f.requests.length, 0);

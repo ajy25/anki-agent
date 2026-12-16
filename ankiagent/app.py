@@ -13,7 +13,7 @@ GET  /api/stats         index stats
 GET  /media            filename=  (images from Anki's media folder)
 POST /api/tutor         multi-turn deck-grounded tutor (agentic, cited); read-only
 
-Moving cards (writes to Anki via AnkiConnect; see organize.py)
+Moving cards (writes to Anki via native Anki, see organize.py)
 GET  /api/anki/decks        live deck names for the move picker
 POST /api/move/preview      nids + target -> what would move (read-only)
 POST /api/move              nids + target -> move cards (user-confirmed)
@@ -334,7 +334,7 @@ def api_deep_search():
 
 
 # ---------------------------------------------------------------------------
-# Moving cards between decks (writes to Anki through AnkiConnect)
+# Moving cards between decks (native Anki writes)
 # ---------------------------------------------------------------------------
 
 _WRITE_PATHS = ("/api/move", "/api/moves", "/api/tutor/settings", "/api/refresh")
@@ -374,13 +374,13 @@ def api_tutor_settings():
 
 
 def _anki_error(e: Exception):
-    from .anki_connect import AnkiConnectError
+    from .desktop_collection import CollectionError
     from .organize import StalePreview
     if isinstance(e, StalePreview):
         return jsonify({"error": str(e), "preview_required": True}), 409
     if isinstance(e, ValueError):
         return jsonify({"error": str(e)}), 400
-    if isinstance(e, AnkiConnectError):
+    if isinstance(e, CollectionError):
         return jsonify({"error": str(e), "anki_unavailable": True}), 503
     app.logger.warning("Anki change failed: %s", e)
     return jsonify({"error": "Something went wrong talking to Anki. Check Recent changes before trying again."}), 500
@@ -388,11 +388,12 @@ def _anki_error(e: Exception):
 
 @app.route("/api/anki/status")
 def api_anki_status():
-    """Read-only AnkiConnect status for manual moves."""
-    from . import anki_connect
+    """Read-only runtime check for manual moves."""
+    from . import desktop_collection
     try:
-        version = anki_connect.check(timeout=3.0, collection_path=ingest.DECK_PATH)
-        response = jsonify({"connected": True, "version": version})
+        desktop_collection.snapshot(ingest.DECK_PATH)
+        desktop_collection.runtime()
+        response = jsonify({"connected": True, "backend": "native"})
     except Exception as e:
         response = app.make_response(_anki_error(e))
     response.headers["Cache-Control"] = "no-store"
@@ -401,11 +402,11 @@ def api_anki_status():
 
 @app.route("/api/anki/decks")
 def api_anki_decks():
-    """Every deck in the live Anki collection (via AnkiConnect), for the picker."""
-    from . import anki_connect
+    """Every deck in the live Anki collection, for the picker."""
+    from . import desktop_collection
     try:
-        anki_connect.check(collection_path=ingest.DECK_PATH)
-        return jsonify({"decks": anki_connect.deck_names()})
+        view = desktop_collection.snapshot(ingest.DECK_PATH)
+        return jsonify({"decks": sorted(view.decks, key=str.casefold)})
     except Exception as e:
         return _anki_error(e)
 

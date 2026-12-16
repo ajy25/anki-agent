@@ -1,12 +1,12 @@
-# Anki Agent MCP 1.6.0
+# Anki Agent MCP workflows
 
 ## Upgrade without replacing your settings
 
-Keep the existing server entry and its profile, scope, cache directory and interpreter. For a released update in a clean clone, run `git pull --ff-only` from that clone. Skip this step if the checkout already contains the update. A ZIP installation needs the new source in the same location. Version 1.6.0 keeps the MCP dependencies from 1.5.1. Restart the MCP client or server and start a fresh chat. Ask it to list the tools and call `collection_status`. Check the profile scope, `native_workspace`, `collection_writes` and `source_changed`. If the index is stale, request a refresh.
+Keep the existing server entry and its profile, scope, cache directory and interpreter. For a released update in a clean clone, run `git pull --ff-only` from that clone. Skip this step if the checkout already contains the update. A ZIP installation needs the new source in the same location. Version 1.6.1 uses the same MCP dependencies as 1.6.0. Review the access flags below before restarting the MCP client or server and starting a fresh chat. Ask it to list the tools and call `collection_status`. Check the profile scope, `native_workspace`, `collection_writes` and `source_changed`. If the index is stale, request a refresh.
 
-**Editing permissions** — An existing `--enable-edits` registration also exposes the new card, note, deck and preset operations. Keep approval prompts enabled for both apply tools. Remove `--enable-edits` to restrict the server to collection reads. A supported local STDIO setup exposes 24 tools by default or 30 with edits. Package export creates a new file but never edits the source collection. Loopback HTTP exposes 23 tools and excludes exports and writes.
+**Editing permissions** — Local STDIO now exposes 30 tools for native collections by default, including changes to cards, notes, decks and presets. This includes older connections with no access flag. Keep approval prompts enabled for both apply tools. To restrict collection access to reads, add `--read-only` and remove any `--enable-edits` flag. This leaves 24 tools, including export to a new file. Loopback HTTP exposes 23 tools and excludes exports and writes.
 
-The indexed tools work without the native Anki module. The new card tools require an available native collection and a compatible Python interpreter with Anki installed. On macOS the server looks for Anki's launcher runtime. For another installation, append `--anki-python /absolute/path/to/python` to the server arguments. This alone does not enable editing. Tests use Anki 25.9.4. [Installation and profile selection](MCP.md#quick-start).
+The indexed tools work without the native Anki module. The new card tools require an available native collection and a compatible Python interpreter with Anki installed. On macOS the server looks for Anki's launcher runtime. For another installation, append `--anki-python /absolute/path/to/python` to the server arguments. Use `--read-only` alongside it to limit access to reads. Tests use Anki 25.9.4. [Installation and profile selection](MCP.md#quick-start).
 
 ## Organize a curated set
 

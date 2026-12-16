@@ -4,7 +4,7 @@ Search supplies a list of note IDs. The user selects a destination and
 reviews the preview before confirming. Each card's original deck is saved
 before the move so it can be restored later.
 
-All writes go through AnkiConnect (see anki_connect.py).
+Confirmed changes use the isolated native Anki worker.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import uuid
 from collections import Counter, OrderedDict
 from pathlib import Path
 
-from . import anki_connect as anki
+from . import desktop_collection as anki
 from . import ingest, search
 from .settings import data_dir
 
@@ -37,7 +37,7 @@ class StalePreview(ValueError):
     """The user must review the selection again before it can be changed."""
 
 
-class ChangeUncertain(anki.AnkiConnectError):
+class ChangeUncertain(anki.CollectionError):
     """Anki may have applied the write; its recovery record must be retained."""
 
 
@@ -59,7 +59,6 @@ def _check_collection(expected: str | None = None) -> str:
     current = _collection()
     if expected is not None and expected != current:
         raise ValueError("This change belongs to a different collection. Select its profile in Setup first.")
-    anki.check(collection_path=Path(current))
     return current
 
 
@@ -241,23 +240,30 @@ def _sync_cache(decks_by_nid: dict[int, set[str]], updates: dict[int, str]) -> N
 # ---------------------------------------------------------------------------
 
 
-def _plan(nids: list[int], target: str, source: str):
-    by_note = anki.cards_by_note(nids)
-    card_ids = [c for cards in by_note.values() for c in cards]
-    current = anki.decks_of_cards(card_ids)
+def _plan(collection: str, nids: list[int], target: str, source: str):
     if source and _outside_index_scope(source):
         raise ValueError("Choose a source within the indexed deck.")
+    view = anki.snapshot(Path(collection), nids=nids)
     scope = source or ingest.DECK_NAME
-    allowed = {cid for cid, name in current.items()
-               if not scope or name == scope or name.startswith(scope + "::")}
-    to_move = [(cid, nid, current[cid]) for nid, cards in by_note.items()
-               for cid in cards if cid in allowed and current[cid] != target]
-    already = sum(1 for cid in card_ids if current.get(cid) == target)
-    return by_note, to_move, already
+    by_note = {}
+    to_move = []
+    already = 0
+    for cid, card in view.cards.items():
+        nid, deck = card["nid"], card["from"]
+        by_note.setdefault(nid, []).append(cid)
+        if deck == target:
+            already += 1
+        elif not scope or deck == scope or deck.startswith(scope + "::"):
+            if card["filtered"]:
+                raise ValueError("Empty the filtered deck in Anki before moving these cards.")
+            to_move.append((cid, nid, deck))
+    _check_collection(collection)
+    return view, by_note, to_move, already
 
 
-def _move_snapshot(by_note: dict, to_move: list, already: int) -> dict:
-    return {"cards": sorted([list(c) for c in to_move]), "already": already,
+def _move_snapshot(view, target, by_note, to_move, already):
+    return {"identity": view.identity, "target_exists": target in view.decks,
+            "cards": sorted([list(c) for c in to_move]), "already": already,
             "notes": sorted([[nid, sorted(cards)] for nid, cards in by_note.items()])}
 
 
@@ -265,12 +271,11 @@ def preview_move(nids: list[int], target: str, source: str = "") -> dict:
     """Describe a move without changing anything."""
     target = clean_deck_name(target)
     collection = _check_collection()
-    by_note, to_move, already = _plan(nids, target, source)
+    view, by_note, to_move, already = _plan(collection, nids, target, source)
     from_counts = Counter(deck for _, _, deck in to_move)
-    target_exists = target in anki.deck_names()
-    _check_collection(collection)
+    target_exists = target in view.decks
     token = _remember_preview(collection, {"action": "move", "nids": sorted(nids), "target": target, "source": source},
-                              _move_snapshot(by_note, to_move, already))
+                              _move_snapshot(view, target, by_note, to_move, already))
     return {
         "preview_id": token,
         "target": target,
@@ -293,8 +298,8 @@ def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, l
         collection = _check_collection()
         reviewed = _take_preview(preview_id, collection,
                                  {"action": "move", "nids": sorted(nids), "target": target, "source": source})
-        by_note, to_move, already = _plan(nids, target, source)
-        _require_snapshot(reviewed, _move_snapshot(by_note, to_move, already))
+        view, by_note, to_move, already = _plan(collection, nids, target, source)
+        _require_snapshot(reviewed, _move_snapshot(view, target, by_note, to_move, already))
         if not to_move:
             return {"id": None, "moved": 0, "already_in_target": already, "target": target}
         move_id = uuid.uuid4().hex[:12]
@@ -303,20 +308,17 @@ def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, l
             "label": str(label)[:200], "status": "pending", "collection": collection,
             # [card id, note id, original deck] — enough to restore exactly.
             "cards": [list(c) for c in to_move],
+            "guids": {str(nid): view.cards[cid]["guid"] for cid, nid, _ in to_move},
         }
         # Log BEFORE writing so even a crash mid-move can be undone.
         _write_history(_read_history() + [entry])
+        actual = {cid: target for cid, _, _ in to_move}
         try:
-            if target not in anki.deck_names():
-                _check_collection(collection)
-                anki.create_deck(target)
-            _check_collection(collection)
-            anki.change_deck([cid for cid, _, _ in to_move], target)
-            _check_collection(collection)
-            actual = anki.decks_of_cards([cid for cid, _, _ in to_move])
-            if any(actual.get(cid) != target for cid, _, _ in to_move):
-                raise anki.AnkiConnectError("Couldn't verify all moved cards.")
+            anki.apply(view, actual)
             _update_entry(move_id, status="done")
+        except anki.CollectionError:
+            _write_history([e for e in _read_history() if e["id"] != move_id])
+            raise
         except Exception as error:
             _uncertain(move_id, error)
     _sync_cache({nid: {target} for _, nid, _ in to_move}, actual)
@@ -342,64 +344,48 @@ def undo_move(move_id: str) -> dict:
         if entry.get("action") in CARD_ACTIONS:
             return _undo_card_action(entry)
         cards = [(int(c), int(n), str(d)) for c, n, d in entry["cards"]]
-        current = anki.decks_of_cards([c for c, _, _ in cards])
-        groups: dict[str, list[int]] = {}
+        view = anki.snapshot(Path(entry["collection"]), card_ids=[c for c, _, _ in cards])
+        updates = {}
         decks_by_nid: dict[int, set[str]] = {}
-        skipped = 0
         for cid, nid, original in cards:
-            if current.get(cid) == entry["target"]:
-                groups.setdefault(original, []).append(cid)
-                decks_by_nid.setdefault(nid, set()).add(original)
-            else:
-                skipped += 1
-                if cid in current:
-                    decks_by_nid.setdefault(nid, set()).add(current[cid])
-        try:
-            for deck, cids in groups.items():
-                _check_collection(entry["collection"])
-                anki.change_deck(cids, deck)
-            _update_entry(move_id, status="undone", undone_at=int(time.time()))
-        except Exception as error:
-            _uncertain(move_id, error)
-    _sync_cache(decks_by_nid, {cid: deck for deck, ids in groups.items() for cid in ids})
-    return {"id": move_id, "restored": sum(len(v) for v in groups.values()),
-            "skipped": skipped, "decks": sorted(groups)}
+            card = view.cards.get(cid)
+            if (not card or card["nid"] != nid or card["filtered"]
+                    or entry.get("guids", {}).get(str(nid), card["guid"]) != card["guid"]):
+                continue
+            if card["from"] == entry["target"]:
+                if original not in view.decks:
+                    raise ValueError(f"Original deck {original} is missing. Restore it before undoing.")
+                updates[cid] = original
+            decks_by_nid.setdefault(nid, set()).add(updates.get(cid, card["from"]))
+        _restore(entry, view, updates)
+    _sync_cache(decks_by_nid, updates)
+    return {"id": move_id, "restored": len(updates),
+            "skipped": len(cards) - len(updates), "decks": sorted(set(updates.values()))}
+
+
+def _restore(entry, view, updates, **options):
+    _check_collection(entry["collection"])
+    try:
+        if updates:
+            anki.apply(view, updates, **options)
+        _update_entry(entry["id"], status="undone", undone_at=int(time.time()))
+    except anki.CollectionError:
+        raise
+    except Exception as error:
+        _uncertain(entry["id"], error)
 
 
 # Older desktop versions also recorded suspension changes. Keep undo available.
 CARD_ACTIONS = ("suspend", "unsuspend")
 
 
-def _verify_card_state(cards: list[int], action: str, collection: str) -> None:
-    # AnkiConnect versions differ in whether unsuspend returns True or null.
-    # Verify actual card state instead of treating the return value as proof.
-    _check_collection(collection)
-    state = "is:suspended" if action == "suspend" else "-is:suspended"
-    for i in range(0, len(cards), 1000):
-        chunk = cards[i:i + 1000]
-        query = "cid:" + ",".join(map(str, chunk)) + " " + state
-        if set(anki.invoke("findCards", query=query)) != set(chunk):
-            raise anki.AnkiConnectError("Couldn't verify all card changes.")
-    _check_collection(collection)
-
-
 def _undo_card_action(entry: dict) -> dict:
     """Reverse a suspend/unsuspend for cards still in the state it left them."""
     cards = [int(c) for c in entry["cards"]]
-    query = "cid:" + ",".join(map(str, cards))
-    existing = set(anki.invoke("findCards", query=query)) if cards else set()
-    suspended = set(anki.invoke("findCards", query=query + " is:suspended")) if cards else set()
-    if entry["action"] == "suspend":
-        revert, opposite = [c for c in cards if c in suspended], "unsuspend"
-    else:
-        revert, opposite = [c for c in cards if c in existing and c not in suspended], "suspend"
-    try:
-        if revert:
-            _check_collection(entry["collection"])
-            anki.invoke(opposite, cards=revert)
-            _verify_card_state(revert, opposite, entry["collection"])
-        _update_entry(entry["id"], status="undone", undone_at=int(time.time()))
-    except Exception as error:
-        _uncertain(entry["id"], error)
+    view = anki.snapshot(Path(entry["collection"]), card_ids=cards)
+    suspended = entry["action"] == "suspend"
+    revert = {cid: card["from"] for cid, card in view.cards.items()
+              if card["suspended"] == suspended and not card["filtered"]}
+    _restore(entry, view, revert, suspension=not suspended)
     return {"id": entry["id"], "restored": len(revert), "skipped": len(cards) - len(revert),
             "decks": [entry.get("target") or ""]}

@@ -13,7 +13,7 @@ desktop tests do not require the optional MCP dependency.
 The independent **Website checks** job also tests public download selection, builds the static site, and checks internal links and demo media files. The separate **Website** workflow deploys the site to GitHub Pages; see [website maintenance](WEBSITE.md).
 
 1. **Tests (macOS):** installs the pinned Mac environment, checks dependencies and the version file, runs the Python suite, checks JavaScript syntax, and runs the browser tests.
-2. **Mac installer:** runs only after the tests pass. Builds the Apple silicon app, verifies its signature, checks that private files are excluded, and smoke-tests setup, indexing, deck changes, and read-only collection access with synthetic data. It then verifies the installer checksums and source revision.
+2. **Mac installer:** runs only after the tests pass. Builds the Apple silicon app, verifies its signature, checks that private files are excluded, and smoke-tests the launcher, Settings menu, setup, indexing, deck changes, and read-only collection access with synthetic data. It then verifies the installer checksums and source revision.
 3. The verified `.dmg`, app `.zip`, and JSON manifest are saved together as **Anki-Agent-macOS-arm64-preview** in the run's **Artifacts** for 14 days.
 
 Open **[Actions → CI](https://github.com/ajy25/anki-agent/actions/workflows/ci.yml)** to inspect a run. Failed tests prevent the packaging job from running. A packaging or verification failure fails CI; it does not produce a release.

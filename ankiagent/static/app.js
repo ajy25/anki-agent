@@ -1092,8 +1092,8 @@ function openMoveDialog({ nids, label = "" }) {
         <button type="button" class="move-secondary" data-act="close">Close</button>
         <button type="button" class="move-primary" data-act="confirm" disabled>Move cards</button>
       </div>
-      <p class="move-sub">All cards of these notes within the selected deck and its subdecks move, including other card states. Review history
-        and scheduling move with them, and you can undo.</p>
+      <p class="move-sub"><strong>Quit Anki before moving or undoing cards.</strong>
+        All cards of these notes in the selected deck and its subdecks move together, keeping their review history and scheduling.</p>
       <label class="move-label" for="move-target">Destination deck</label>
       <input id="move-target" list="move-deck-list" autocomplete="off" spellcheck="false"
              placeholder="Pick a deck or type a new name, e.g. GI or Step 1::GI" />
@@ -1799,8 +1799,11 @@ function renderTutorBubble(role, content, isLatest = false, sources, debug, thin
   }
   const cls = role === "assistant" ? "tutor-msg-assistant" : "tutor-msg-user";
   const latestCls = isLatest ? " tutor-msg-latest" : "";
+  const thinking = role === "assistant" ? renderTutorThinking(debug, thinkingOpen, messageIndex) : "";
+  const status = stopped ? '<div class="tutor-stopped">Stopped</div>' : "";
   return `
     <div class="tutor-msg ${cls}${latestCls}"${streaming ? " data-tutor-live" : ""}>
+      <div class="tutor-bubble">${thinking}${body}${status}</div>
     </div>
   `;
 }
@@ -1949,7 +1952,13 @@ function renderTutorMarkdown(md, sources) {
   const protectedMd = protectCitations(md, sources);
   if (typeof marked !== "undefined" && marked.parse) {
     try {
-      return marked.parse(protectedMd, { gfm: true, breaks: true });
+      // Keep generated markup and remote resources out of the desktop webview.
+      // Card citations are restored separately after parsing.
+      const renderer = new marked.Renderer();
+      renderer.html = escapeHtml;
+      renderer.image = (_href, _title, alt) => escapeHtml(alt);
+      renderer.link = (_href, _title, text) => text;
+      return marked.parse(protectedMd, { gfm: true, breaks: true, renderer });
     } catch (e) {
       console.warn("marked failed, falling back:", e);
     }

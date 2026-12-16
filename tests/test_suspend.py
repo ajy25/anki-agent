@@ -1,6 +1,6 @@
 """Legacy suspend / unsuspend history and removed desktop routes.
 
-A fake AnkiConnect tracks the suspended card IDs for undo verification.
+A fake worker tracks the suspended card IDs for undo verification.
 """
 
 import importlib
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.dict(os.environ, {"DECK_PATH": "/unused/collection.anki2", "DECK_NAME": ""}):
-    from ankiagent import anki_connect, ingest, organize
+    from ankiagent import desktop_collection, ingest, organize
 with patch.object(ingest, "ensure_built", return_value=None):
     app_module = importlib.import_module("ankiagent.app")
 
@@ -24,31 +24,22 @@ class LegacyUndoTests(unittest.TestCase):
         self.suspended = {301}
         self.calls = []
         for mock in (patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": tmp.name}),
-                     patch.object(anki_connect, "invoke", side_effect=self.invoke)):
+                     patch.object(desktop_collection, "snapshot", side_effect=self.snapshot),
+                     patch.object(desktop_collection, "apply", side_effect=self.apply)):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def invoke(self, action, **params):
-        self.calls.append(action)
-        if action == "version":
-            return 6
-        if action == "getMediaDirPath":
-            return str(ingest.DECK_PATH.parent / "collection.media")
-        if action == "findCards":
-            term, _, state = params["query"].partition(" ")
-            ids = {int(cid) for cid in term.removeprefix("cid:").split(",")} & {101, 201, 301}
-            if state == "is:suspended":
-                ids &= self.suspended
-            elif state == "-is:suspended":
-                ids -= self.suspended
-            return list(ids)
-        if action == "suspend":
-            self.suspended.update(params["cards"])
-            return True
-        if action == "unsuspend":
-            self.suspended.difference_update(params["cards"])
-            return None  # Some versions return null. Verify against the actual state.
-        raise AssertionError(action)
+    def snapshot(self, path, *, card_ids):
+        cards = {cid: {"from": GI, "suspended": cid in self.suspended, "filtered": False}
+                 for cid in card_ids if cid in {101, 201, 301}}
+        return desktop_collection.Snapshot(path, [], {GI}, cards)
+
+    def apply(self, view, updates, *, suspension):
+        self.calls.append(suspension)
+        if suspension:
+            self.suspended.update(updates)
+        else:
+            self.suspended.difference_update(updates)
 
     def save_legacy_change(self, action, cards, status="done"):
         organize._write_history([{"id": "legacy", "action": action, "target": GI,
@@ -78,9 +69,7 @@ class LegacyUndoTests(unittest.TestCase):
 
     def test_unverified_undo_preserves_recovery(self):
         self.save_legacy_change("unsuspend", [201])
-        def no_change(action, **params):
-            return False if action == "suspend" else self.invoke(action, **params)
-        with patch.object(anki_connect, "invoke", side_effect=no_change):
+        with patch.object(desktop_collection, "apply", side_effect=TimeoutError):
             with self.assertRaises(organize.ChangeUncertain):
                 organize.undo_move("legacy")
         self.assertEqual(organize.list_moves()[0]["status"], "uncertain")

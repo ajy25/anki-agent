@@ -1,6 +1,6 @@
 """Moving cards between decks: preview, move, undo log, and route guards.
 
-AnkiConnect is replaced by an in-memory fake so no real Anki is touched.
+The native worker is replaced by an in-memory fake so no real Anki is touched.
 """
 
 import importlib
@@ -14,14 +14,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 with patch.dict(os.environ, {"DECK_PATH": "/unused/collection.anki2", "DECK_NAME": ""}):
-    from ankiagent import anki_connect, ingest, organize, search
+    from ankiagent import desktop_collection, ingest, organize, search
 with patch.object(ingest, "ensure_built", return_value=None):
     app_module = importlib.import_module("ankiagent.app")
 
 
 class FakeAnki:
-    """Just enough of AnkiConnect: notes own cards, cards live in decks."""
-
     def __init__(self):
         self.cards = {  # card id -> (note id, deck)
             11: (1, "Study Deck::B&B"), 12: (1, "Study Deck::B&B"),
@@ -30,37 +28,28 @@ class FakeAnki:
         }
         self.decks = {"Study Deck", "Study Deck::B&B", "Study Deck::Pathoma", "GI"}
         self.calls = []
-        self.media_path = str(ingest.DECK_PATH.parent / "collection.media")
+        self.identity = [1, 1, {}]
 
-    def invoke(self, action, **p):
-        self.calls.append(action)
-        if action == "version":
-            return 6
-        if action == "getMediaDirPath":
-            return self.media_path
-        if action == "deckNames":
-            return sorted(self.decks)
-        if action == "notesInfo":
-            out = []
-            for nid in p["notes"]:
-                cids = [c for c, (n, _) in self.cards.items() if n == nid]
-                out.append({"noteId": nid, "cards": cids} if cids else {})
-            return out
-        if action == "getDecks":
-            grouped = {}
-            for c in p["cards"]:
-                if c in self.cards:
-                    grouped.setdefault(self.cards[c][1], []).append(c)
-            return grouped
-        if action == "createDeck":
-            self.decks.add(p["deck"])
-            return 99
-        if action == "changeDeck":
-            self.decks.add(p["deck"])
-            for c in p["cards"]:
-                self.cards[c] = (self.cards[c][0], p["deck"])
-            return None
-        raise AssertionError(f"unexpected action {action}")
+    def snapshot(self, path, *, nids=None, card_ids=None):
+        cards = {cid: {"card_id": cid, "nid": nid, "from": deck, "guid": f"g{nid}",
+                       "filtered": False, "suspended": False}
+                 for cid, (nid, deck) in self.cards.items()
+                 if nid in (nids or []) or cid in (card_ids or [])}
+        return desktop_collection.Snapshot(path, self.identity, set(self.decks), cards)
+
+    def apply(self, view, updates):
+        for cid, deck in updates.items():
+            if deck not in self.decks:
+                self.calls.append("createDeck")
+                self.decks.add(deck)
+            self.cards[cid] = (self.cards[cid][0], deck)
+        self.calls.append("changeDeck")
+
+    def install(self, case):
+        for method in ("snapshot", "apply"):
+            mock = patch.object(desktop_collection, method, side_effect=getattr(self, method))
+            mock.start()
+            case.addCleanup(mock.stop)
 
     def deck_of(self, cid):
         return self.cards[cid][1]
@@ -69,9 +58,7 @@ class FakeAnki:
 class MoveTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeAnki()
-        p = patch.object(anki_connect, "invoke", side_effect=self.fake.invoke)
-        p.start()
-        self.addCleanup(p.stop)
+        self.fake.install(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         env = patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": tmp.name})
@@ -193,12 +180,10 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(self.fake.deck_of(12), "Somewhere else")
 
     def test_history_is_written_before_anki_changes(self):
-        def fail_on_change(action, **p):
-            if action == "changeDeck":
-                self.assertEqual(json.loads(organize.history_path().read_text())[0]["status"], "pending")
-                raise anki_connect.AnkiConnectError("boom")
-            return self.fake.invoke(action, **p)
-        with patch.object(anki_connect, "invoke", side_effect=fail_on_change):
+        def fail_on_change(view, updates):
+            self.assertEqual(json.loads(organize.history_path().read_text())[0]["status"], "pending")
+            raise TimeoutError("lost worker response")
+        with patch.object(desktop_collection, "apply", side_effect=fail_on_change):
             r = self.post("/api/move", {"nids": [1], "target": "GI"})
         self.assertEqual(r.status_code, 503)
         self.assertEqual(json.loads(organize.history_path().read_text())[0]["status"], "uncertain")
@@ -210,33 +195,32 @@ class MoveTests(unittest.TestCase):
 
     # --- errors and guards --------------------------------------------------
 
-    def test_connection_status_checks_selected_collection_with_short_timeout(self):
-        with patch.object(anki_connect, "check", return_value=6) as check:
+    def test_connection_status_checks_selected_collection_and_runtime(self):
+        with patch.object(desktop_collection, "runtime", return_value="python") as check:
             r = self.client.get("/api/anki/status")
-        check.assert_called_once_with(timeout=3.0, collection_path=ingest.DECK_PATH)
+        check.assert_called_once_with()
+        desktop_collection.snapshot.assert_called_once_with(ingest.DECK_PATH)
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.get_json(), {"connected": True, "version": 6})
+        self.assertEqual(r.get_json(), {"connected": True, "backend": "native"})
         self.assertEqual(r.headers["Cache-Control"], "no-store")
-        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.client.get("/api/anki/decks").get_json()["decks"],
+                         sorted(self.fake.decks, key=str.casefold))
 
-    def test_connection_status_reports_unavailable_and_outdated_addons(self):
-        for version in (None, 5):
-            with self.subTest(version=version):
-                with patch.object(anki_connect, "invoke", return_value=version,
-                                  side_effect=anki_connect.AnkiConnectError(anki_connect.NOT_RUNNING)
-                                  if version is None else None):
-                    r = self.client.get("/api/anki/status")
-                self.assertEqual(r.status_code, 503)
-                self.assertTrue(r.get_json()["anki_unavailable"])
-                self.assertIn("AnkiConnect", r.get_json()["error"])
-                self.assertEqual(r.headers["Cache-Control"], "no-store")
-
-    def test_anki_not_running_is_reported_clearly(self):
-        with patch.object(anki_connect, "invoke", side_effect=anki_connect.AnkiConnectError(anki_connect.NOT_RUNNING)):
-            r = self.post("/api/move/preview", {"nids": [1], "target": "GI"})
+    def test_missing_runtime_reports_unavailable(self):
+        with patch.object(desktop_collection, "native_runtime", side_effect=ValueError("Missing runtime")):
+            r = self.client.get("/api/anki/status")
         self.assertEqual(r.status_code, 503)
         self.assertTrue(r.get_json()["anki_unavailable"])
-        self.assertIn("AnkiConnect", r.get_json()["error"])
+        self.assertIn("Missing runtime", r.get_json()["error"])
+        self.assertEqual(r.headers["Cache-Control"], "no-store")
+
+    def test_rejected_change_does_not_create_undo(self):
+        with patch.object(desktop_collection, "apply", side_effect=desktop_collection.CollectionError("Quit Anki")):
+            r = self.post("/api/move", {"nids": [1], "target": "GI"})
+        self.assertEqual(r.status_code, 503)
+        self.assertTrue(r.get_json()["anki_unavailable"])
+        self.assertIn("Quit Anki", r.get_json()["error"])
+        self.assertEqual(organize.list_moves(), [])
 
     def test_write_routes_refuse_cross_site_and_form_posts(self):
         cross = self.post("/api/move", {"nids": [1], "target": "GI"},

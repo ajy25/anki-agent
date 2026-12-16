@@ -215,20 +215,20 @@ class RetrievalTests(Fixture, unittest.TestCase):
         self.assertEqual(stats["counts"]["mature"], 0)
         self.assertFalse(stats["maturity_complete"])
 
-    def test_retrieval_does_not_import_ankiconnect(self):
+    def test_retrieval_does_not_import_desktop_collection(self):
         code = '''
 import importlib.abc, sys
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == "ankiagent.anki_connect":
-            raise AssertionError("MCP must not import AnkiConnect")
+        if fullname == "ankiagent.desktop_collection":
+            raise AssertionError("MCP must not import the desktop move backend")
 sys.meta_path.insert(0, Block())
 from pathlib import Path
 from ankiagent.retrieval import RetrievalService
 service = RetrievalService(Path(sys.argv[1]), Path(sys.argv[2]))
 assert service.search_notes(["alpha"])["groups"][0]["total"] == 4
 assert len(service.get_card_states(["a"])["notes"][0]["cards"]) == 2
-assert "ankiagent.anki_connect" not in sys.modules
+assert "ankiagent.desktop_collection" not in sys.modules
 '''
         completed = subprocess.run([sys.executable, "-c", code, str(self.db), str(self.source)],
                                    env=dict(os.environ, DECK_PATH=str(self.source)),
@@ -307,7 +307,8 @@ class SetupTests(unittest.TestCase):
             self.args.profile = "Study Profile"
             self.assertEqual(client_config(self.args), config)
             self.args.deck = "Study"
-            self.assertNotEqual(client_config(self.args)["args"][-1], config["args"][-1])
+            offset = config["args"].index("--cache-dir") + 1
+            self.assertNotEqual(client_config(self.args)["args"][offset], config["args"][offset])
 
     def test_explicit_source_does_not_inherit_another_profiles_deck(self):
         from ankiagent.mcp_server import resolve_source
@@ -320,6 +321,83 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(resolve_source(self.args)[1], "Other")
             self.args.deck = ""
             self.assertEqual(resolve_source(self.args)[1], "")
+
+    def test_native_access_defaults_and_transport_guards(self):
+        from ankiagent.mcp_setup import client_config
+        from ankiagent.mcp_server import edits_requested
+        self.args.collection = str(self.source)
+        self.args.deck = "Study Deck"
+        with closing(sqlite3.connect(self.source)) as con:
+            con.execute("CREATE TABLE decks (id, name)")
+        with patch("ankiagent.mcp_server.native_runtime", return_value="/Anki Python") as check:
+            flags = client_config(self.args)["args"]
+            self.assertEqual(flags[-3:], ["--enable-edits", "--anki-python", "/Anki Python"])
+            check.assert_called_once()
+            check.reset_mock()
+            self.args.read_only = True
+            self.assertIn("--read-only", client_config(self.args)["args"])
+            check.assert_not_called()
+        self.args.read_only = False
+        self.args.anki_python = str(self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "--read-only"):
+            client_config(self.args)
+        self.args.transport = "streamable-http"
+        self.assertFalse(edits_requested(self.args, self.source))
+        self.args.enable_edits = True
+        with self.assertRaisesRegex(ValueError, "STDIO"):
+            edits_requested(self.args, self.source)
+        self.args.transport = "stdio"
+        with self.assertRaisesRegex(ValueError, "native"):
+            edits_requested(self.args, self.root / "notes.tsv")
+
+    def test_claude_preserves_arguments_and_refuses_conflicts_and_failed_checks(self):
+        from ankiagent.mcp_setup import register_claude
+        config = {"command": "/path with spaces/python", "args": ["server.py", "--deck", ""]}
+        with patch("shutil.which", return_value="/bin/claude"), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 1, "", 'No MCP server named "ankiagent".')
+            register_claude(config)
+            command = run.call_args.args[0]
+            self.assertEqual(command[:4], ["/bin/claude", "mcp", "add-json", "ankiagent"])
+            self.assertEqual(json.loads(command[4]), {"type": "stdio", **config})
+            self.assertEqual(command[5:], ["--scope", "user"])
+            for code in (0, 1):
+                run.reset_mock()
+                run.return_value = subprocess.CompletedProcess([], code, "", "Check configuration")
+                with self.assertRaises(ValueError):
+                    register_claude(config)
+                self.assertEqual(run.call_count, 1)
+
+    def test_antigravity_merge_is_repeatable_and_preserves_unrelated_settings(self):
+        from ankiagent.mcp_setup import register_antigravity
+        config = {"command": "/path with spaces/python", "args": ["server.py", "--deck", ""]}
+        with patch.object(Path, "home", return_value=self.root):
+            register_antigravity(config)
+            path = self.root / ".gemini/config/mcp_config.json"
+            self.assertEqual(json.loads(path.read_text()), {"mcpServers": {"ankiagent": config}})
+        path = self.source.parent / "mcp_config.json"
+        document = {"extra": [1, 2], "mcpServers": {"example": {"command": "other"}}}
+        path.write_text(json.dumps(document))
+        register_antigravity(config, path)
+        document["mcpServers"]["ankiagent"] = config
+        self.assertEqual(json.loads(path.read_text()), document)
+        before = path.read_bytes()
+        register_antigravity(config, path)
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            register_antigravity({"command": "another"}, path)
+        self.assertEqual(path.read_bytes(), before)
+        for invalid in ('{', '[]', '{"mcpServers": []}', '{"duplicate": 1, "duplicate": 2}'):
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                register_antigravity(config, path)
+            self.assertEqual(path.read_text(), invalid)
+
+    def test_lone_installer_stops_before_bootstrapping(self):
+        installer = self.root / "install_mcp.py"
+        installer.write_bytes((Path(__file__).resolve().parents[1] / installer.name).read_bytes())
+        result = subprocess.run([sys.executable, "-I", str(installer)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Incomplete checkout", result.stderr)
+        self.assertFalse((self.root / ".venv-mcp").exists())
 
     def test_codex_registration_preserves_existing_settings(self):
         from ankiagent.mcp_setup import register_codex
@@ -492,7 +570,9 @@ class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_http_tools_and_local_origin_checks(self):
         import httpx
-        server = create_server(self.service)
+        with self.assertRaisesRegex(ValueError, "STDIO"):
+            create_server(self.service, local=False, edit_python="/unused")
+        server = create_server(self.service, local=False)
         app = server.streamable_http_app()
         async with server.session_manager.run():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),

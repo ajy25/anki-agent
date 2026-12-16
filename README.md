@@ -9,22 +9,22 @@ Anki Agent offers **two independent products**. Sync Anki on your computer, then
 
 ## Anki Agent MCP
 
-The local Model Context Protocol (MCP) server connects your assistant to Anki. It works with Anki closed. You don’t need Anki Agent Desktop, AnkiConnect or a separate model API key.
+The local Model Context Protocol (MCP) server connects your assistant to Anki. It works with Anki closed. You don’t need Anki Agent Desktop or a separate model API key.
 
 ### Install with an assistant
 
-Give [this GitHub link](https://github.com/ajy25/anki-agent) and the following message to **ChatGPT Work, Claude Code** or another assistant that can run local commands and connect to MCP servers.
+Give [this GitHub link](https://github.com/ajy25/anki-agent) and the following message to **ChatGPT Work, Claude Code, Antigravity** or another assistant that can run local commands and connect to MCP servers.
 
 ```text
 Install Anki Agent MCP from https://github.com/ajy25/anki-agent
-Follow docs/MCP.md to connect this assistant to my local Anki collection.
-Use read-only mode. Ask which profile or deck to use if unclear.
-Verify the connection and report the note count without showing card text.
+Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
+Run install_mcp.py for this client with guarded writes enabled. Ask if the profile or deck is unclear.
+Leave my cards unchanged. Verify collection_status and report the scope, note count and write access without showing card text.
 ```
 
 Reconnect your assistant and ask **“How many mature cards do I have, excluding suspended cards?”**
 
-Your assistant can see the notes and images it requests. Collection edits require separate setup, a preview and approval. If you already enabled edits, check the expanded permissions in the [1.6.0 upgrade guide](docs/MCP_WORKFLOWS.md#upgrade-without-replacing-your-settings).
+Your assistant can see the notes and images it requests. **Local MCP installs can edit Anki by default.** Review each preview before approving a change. Quit Anki before applying it. For search and previews only, request `--read-only`.
 
 [Manual setup](docs/MCP.md#quick-start) · [Example workflows](docs/MCP_WORKFLOWS.md) · [Profile and deck selection](docs/MCP.md#choose-a-profile-or-deck)
 
@@ -36,7 +36,7 @@ Use **Search** to find cards by keyword, tag or question ID. Ask **Tutor** a que
 2. In **Setup**, add and test a [Groq](https://console.groq.com/keys) or [OpenRouter](https://openrouter.ai/settings/keys) API key.
 3. Choose your Anki profile and deck, then click **Save & open deck**.
 
-Keyword and ID searches stay local. Tutor and AI search can send questions and card text to your provider. Moving cards and undoing moves require [AnkiConnect](https://ankiweb.net/shared/info/2055492159).
+Keyword and ID searches stay local. Tutor and AI search can send questions and card text to your provider. In Desktop 1.6.1 and later, finish syncing and quit Anki before moving cards or undoing a move. Desktop backs up your collection first.
 
 [Watch the demo](https://ajy25.github.io/anki-agent/#demo) · [Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](https://ajy25.github.io/anki-agent/#pricing)
 

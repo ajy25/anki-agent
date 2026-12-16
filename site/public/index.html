@@ -6,7 +6,7 @@
   <meta name="description" content="Connect your Anki collection to your own AI assistant with Anki Agent MCP, or search and study in Anki Agent Desktop for Mac. Install either product independently.">
   <title>Anki Agent — MCP server and Mac desktop app</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.6.0">
+  <link rel="stylesheet" href="style.css?v=1.6.1">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -34,7 +34,7 @@
           <a class="primary" href="#mcp">Set up MCP <span aria-hidden="true">↓</span></a>
           <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Examples</a>
         </div>
-        <p class="meta">Source version __MCP_VERSION__ · Read-only by default</p>
+        <p class="meta">Source version __MCP_VERSION__ · Local edits enabled by default</p>
       </section>
       <section class="product desktop" id="download" aria-labelledby="desktop-title">
         <div class="label">
@@ -56,15 +56,15 @@
       <div>
         <p class="label">Anki Agent MCP</p>
         <h2 id="mcp-title">Install with an assistant</h2>
-        <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync Anki on this computer, then give <a href="https://github.com/ajy25/anki-agent">this GitHub link</a> and the setup prompt to an assistant with local terminal access.</p>
+        <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync Anki on this computer, then give <a href="https://github.com/ajy25/anki-agent">this GitHub link</a> and the setup prompt to ChatGPT Work, Claude Code, Antigravity or another assistant with local terminal and MCP access.</p>
         <p>Reconnect after setup and ask <strong>“How many mature cards do I have, excluding suspended cards?”</strong></p>
         <p class="links"><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#quick-start">Manual setup</a> · <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md#upgrade-without-replacing-your-settings">Upgrade MCP</a></p>
       </div>
       <div class="prompt">
         <blockquote id="install-prompt">Install Anki Agent MCP from https://github.com/ajy25/anki-agent
-Follow docs/MCP.md to connect this assistant to my local Anki collection.
-Use read-only mode. Ask which profile or deck to use if unclear.
-Verify the connection and report the note count without showing card text.</blockquote>
+Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
+Run install_mcp.py for this client with guarded writes enabled. Ask if the profile or deck is unclear.
+Leave my cards unchanged. Verify collection_status and report the scope, note count and write access without showing card text.</blockquote>
         <div id="copy-tools" hidden>
           <button type="button">Copy setup prompt</button>
           <span role="status"></span>
@@ -103,8 +103,8 @@ Verify the connection and report the note count without showing card text.</bloc
       </details>
       <details>
         <summary>Can either product change my cards?</summary>
-        <p><strong>MCP</strong> starts with read-only collection access. Edits require separate setup, a preview and approval. If you already enabled editing, upgrading to 1.6.0 adds card, note and preset operations. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Review editing permissions</a>.</p>
-        <p><strong>Desktop</strong> can move cards and undo moves when Anki is open with <a href="https://ankiweb.net/shared/info/2055492159">AnkiConnect</a>. Search and Tutor leave your collection unchanged.</p>
+        <p><strong>MCP</strong> enables edits by default for local Anki collections. Review each preview before approving it. Quit Anki before applying changes. For read-only access, ask your assistant to use <code>--read-only</code>. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Review editing permissions</a>.</p>
+        <p><strong>Desktop</strong> keeps Search and Tutor read-only. In version 1.6.1 and later, finish syncing and quit Anki before moving cards or undoing a move. Desktop makes a backup first.</p>
       </details>
       <details id="updates">
         <summary>How do I search and move cards in Desktop?</summary>

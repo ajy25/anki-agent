@@ -1,63 +1,38 @@
-# Use AnkiAgent from your assistant
+# Use Anki Agent MCP from your assistant
 
-Ask about your own notes, find cards for a block of numeric IDs, or check
-how many cards are mature. The default connection is read-only. You can
-[preview tag-based deck moves](#organize-cards-by-tag) and opt into editing. It works with Anki closed, without AnkiConnect, a model API key, or the
-Anki Agent desktop app. Your assistant receives the text and images it requests.
+Search your notes, check study progress, build decks and [organize cards by tag](#organize-cards-by-tag). MCP runs locally without Anki Agent Desktop or a separate model API key. Your assistant receives the notes and images it requests.
 
-**Upgrading to 1.6.0** — Keep your current server entry and reconnect after updating the checkout. Existing edit-enabled registrations now also expose card, note and preset changes. See the [1.6 workflow guide](MCP_WORKFLOWS.md) for selection, approvals, authoring, FSRS reports and safe recovery.
-
-**Numeric ID lookups since 1.5.0** — ID tools now use an exact `tag_prefix` from your collection in place of `exam` and `bank`. For example, a tag `Practice::SetA::123` matches `{"question_ids":["123"], "tag_prefix":"Practice::SetA"}`. Use `browse_tags(id_branches=true)` to find the available paths without listing individual IDs. The server ships without question content, decks or mapping tables. Only share content with a client or model when you have permission to do so.
+**Local native collections allow edits by default.** The installer verifies access without changing your cards. Before any edit or undo, review the preview and approve that specific change. Keep approval prompts enabled for both apply tools. To disable collection writes, add `--read-only` to the install command.
 
 ## Quick start
 
-Sync your profile in Anki on this computer at least once. You need a local MCP
-client and Python 3.12 or newer. If you already have [uv](https://docs.astral.sh/uv/),
-the installer can use it to get Python 3.12 when you start from Python 3.9+.
-The first install needs internet access for dependencies.
+1. Open Anki on this computer, sync the intended profile and **quit Anki**. Use a client that can launch local STDIO servers. A web-only chat cannot run this installer on your computer.
+2. In a permanent folder, reuse your existing checkout or clone the **whole repository**. You can also [download and extract the full source ZIP](https://github.com/ajy25/anki-agent/archive/refs/heads/main.zip). Keep the folder in place after setup.
 
-**1. Get the code.** Skip this step if your terminal is already in the project
-folder. Keep this folder in place after installation.
+   ```sh
+   git clone https://github.com/ajy25/anki-agent.git
+   cd anki-agent
+   ```
 
-```sh
-git clone https://github.com/ajy25/anki-agent.git
-cd anki-agent
-```
+3. Run one command below from the folder containing `install_mcp.py`. Use Python 3.12+ or Python 3.9+ with [uv](https://docs.astral.sh/uv/), which can fetch Python 3.12. On Windows substitute `py -3` for `python3`. The first install needs internet access for dependencies.
 
-You can also [download the source ZIP](https://github.com/ajy25/anki-agent/archive/refs/heads/main.zip),
-extract it, and open a terminal in the extracted folder.
-
-**2. Choose one install command.** On Windows, substitute `py -3` for `python3`.
-
-| Your client | Run | What happens |
+| Client | Command | Connection check |
 | --- | --- | --- |
-| [Codex CLI](https://developers.openai.com/codex/mcp/) | `python3 install_mcp.py --codex` | Registers the verified server as `ankiagent` using the local CLI. Existing entries with different settings are preserved. |
-| Another local MCP client | `python3 install_mcp.py` | Prints JSON containing the absolute paths for this computer. Merge the `ankiagent` entry into the client's `mcpServers` object. If the client uses a form, select STDIO and copy `command` and each argument separately. |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `python3 install_mcp.py --claude` | Registers at user scope across projects. Run `claude mcp get ankiagent`, then check `/mcp` in a fresh session. |
+| [Antigravity](https://antigravity.google/docs/mcp/) | `python3 install_mcp.py --antigravity` | Merges into the global `~/.gemini/config/mcp_config.json`. Reload and check MCP Servers or `/mcp`. |
+| [Codex CLI](https://developers.openai.com/codex/mcp/) | `python3 install_mcp.py --codex` | Run `codex mcp get ankiagent` and open a new session. |
+| ChatGPT Work or another local client | `python3 install_mcp.py` | Prints machine-specific JSON. Merge only `mcpServers.ankiagent` into the intended client or copy the STDIO command and arguments into its settings. Reconnect. |
 
-Setup creates an isolated `.venv-mcp` in the project folder, installs the MCP
-dependencies, and launches the actual server to verify tool discovery and index
-your collection. The first index can take a while. **Look for “Verified 24 tools” (30 with editing)
-and check the note count and deck scope.** Keep the generated JSON private
-because it contains local paths. The client starts the server on demand, so you
-can close Terminal.
+For Antigravity, check **Manage MCP Servers → View raw config** if available. If the active file differs or you want a workspace-only setup, use `python3 install_mcp.py --antigravity-config "/absolute/path/to/mcp_config.json"` instead. For a workspace, select its `.agents/mcp_config.json`. Use `--codex` for ChatGPT Work only when it uses that same local Codex configuration.
 
-**3. Reconnect the client or start a new Codex session.** Try these requests.
-
-> Show my Anki collection status. Which deck is indexed, and is the snapshot current?
-
-> How many mature cards do I have, excluding suspended cards?
-
-> Find notes for these IDs under my Practice::SetA tag. Give me one search to paste into Anki's
-> Browse window and flag any IDs without matches.
-
-Local registration requires a client that can launch a process on this computer.
-ChatGPT on the web does not load your local Codex settings.
+The installer creates `.venv-mcp`, installs `requirements-mcp.txt`, starts the server, checks tool discovery and indexes the chosen collection. Look for **Verified 30 tools** (24 with `--read-only`), then check the deck scope and note count. The client launches the server as needed. Keep the generated paths private.
 
 ### Setup instructions for an assistant
 
-- Reuse an existing installation if possible. Check the client for an existing server before registering another one. Preserve other servers, profile settings and local paths. Ask about ambiguous profiles or decks.
-- Follow the quick start above. For Claude Code, pass only the generated `mcpServers.ankiagent` object as JSON to `claude mcp add-json ankiagent` in the intended workspace. Keep collection access read-only for a new installation.
-- Verify tool discovery, deck scope and note count. After reconnecting, call `collection_status` from the client. Report whether the connection works and any remaining manual steps without printing notes or private paths.
+1. **Identify the client and check for an existing `ankiagent` entry.** Preserve its profile, deck, permissions and custom settings. Never replace the entire client configuration. Ask about ambiguous clients, profiles or deck choices. If this session lacks local terminal or configuration access, give the user the exact command for their client and state which step remains.
+2. **Use one complete checkout.** Reuse the installed folder or follow the clone or ZIP instructions above. Check for `install_mcp.py`, `run_mcp.py`, `requirements-mcp.txt` and `ankiagent/` together. Never download individual Python files, paste scripts from raw URLs, guess package names, bootstrap pip manually or install packages into Anki’s own environment. If a prerequisite is missing, report it and follow [troubleshooting](#troubleshooting).
+3. **Run the official installer once for the intended client.** Use the table above and [profile options](#choose-a-profile-or-deck). Preserve an explicit read-only preference. If a registration conflicts, inspect it before making changes. For manual configuration, use the exact generated executable and argument array, including spaces and empty strings. Never commit private paths to a shared repository.
+4. **Verify without editing.** Check the installer output, reconnect the client and call `collection_status`. Verify `source_available`, `deck_scope`, `notes`, `native_workspace` and `collection_writes`. Expect writes for a native local setup unless the user chose read-only. Report the scope, count and access level without card text or secrets. If a restart is pending, distinguish installer verification from a connected client. Never move, create or edit a card as a test.
 
 ## Choose a profile or deck
 
@@ -91,7 +66,7 @@ deck membership and card statistics.
 
 ## Organize cards by tag
 
-Start in the default read-only mode. For example, ask
+Start with a preview. For example, ask
 
 > Preview splitting my Study deck into Renal and Neuro using the corresponding
 > First Aid tags. Protect Study::Keep, skip suspended cards and show me any
@@ -126,26 +101,11 @@ the names with paths from your own collection.
   the same destination count once. Only destinations with actual moves can
   create new decks. Check the destination deck presets for future reviews.
 
-### Enable actual moves
+### Apply a reviewed move
 
-Editing is optional and local STDIO only. The installer looks for the Anki
-launcher’s Python on macOS. Elsewhere, supply `--anki-python` with the path to
-a Python executable containing the native `anki` package compatible with your
-desktop version. No AnkiConnect or additional Anki add-on is used.
+Local STDIO connections to a native `.anki2` collection use Anki’s Python runtime. The installer checks the usual launcher locations. For a custom installation pass `--anki-python "/absolute/path/to/python"` with a compatible Anki runtime. If discovery fails, setup stops and explains how to select a runtime or explicitly choose `--read-only`. TSV exports, offline caches and HTTP connections cannot edit Anki.
 
-For a new Codex setup, run the following command from the project folder.
-
-```sh
-python3 install_mcp.py --codex --enable-edits --profile "User 1" --deck ""
-```
-
-If you already registered this checkout in Codex, add `--replace-codex` to
-replace that entry after verification. Preserve the desired profile, deck and
-any custom `--cache-dir`. Replacement resets custom client settings for that
-entry. To return to read-only mode, repeat with `--replace-codex` and omit
-`--enable-edits`. You can keep `--anki-python` for native read tools. For JSON clients omit both Codex flags.
-Reconnect and check that `collection_status` reports the intended scope and
-`collection_writes` setting.
+**Upgrading an existing connection** — A native STDIO command without an access flag now enables edits. To keep read-only access, add `--read-only` before restarting and remove any `--enable-edits` flag. The latter remains supported for explicitly requiring edits. Keep the same collection, deck and cache arguments. For Codex, `--codex --replace-codex` replaces a matching registration from this checkout after verification and can reset custom client settings. Reconnect and check `collection_status`. See the [workflow guide](MCP_WORKFLOWS.md) for card, note and preset changes.
 
 1. Finish syncing and **quit Anki before the final preview**. Leave it closed
    through verification. Review the proposed destinations, new decks, counts,
@@ -178,7 +138,7 @@ without restarting. The server also checks on the first tool call of a new
 session. Notes, card state and statistics share a snapshot. If the source goes
 offline, the server can still read a matching cache and report its timestamp.
 
-**To update a clean checkout**, run `git pull --ff-only` after publication, then restart the client. Keep your original server arguments. If you already have the updated code, skip the pull. You do not need to register again. For a ZIP install, use the
+**To update a clean checkout**, run `git pull --ff-only` after publication, then restart the client. Check the access flags above before restarting. If you already have the updated code, skip the pull. You do not need to register again. For a ZIP install, use the
 updated source in the same location. To inspect a Codex registration, run
 `codex mcp get ankiagent`. To disconnect it, run `codex mcp remove ankiagent`.
 If you want to switch profiles, remove the old registration first and rerun
@@ -190,8 +150,10 @@ entry. Removing a registration leaves your local search cache in place.
 | Symptom | What to do |
 | --- | --- |
 | Python is missing or too old | Install [Python 3.12+](https://www.python.org/downloads/) or use `uv run --no-project --python 3.12 install_mcp.py --codex` if you have uv. |
-| No profile found | Open Anki, sync, and retry. For a custom location pass `--collection` and quote the path. |
+| No profile found | Open Anki, sync, quit Anki and retry. For a custom location pass `--collection` and quote the path. |
 | Wrong deck or unexpected count | Check the reported scope. Select the profile explicitly and use `--deck ""` for all decks. One note can generate several cards. |
+| Missing native runtime | Launch Anki once to complete installation, then quit it. Retry with `--anki-python` if installed in a custom location. |
+| Claude Code CLI missing | Verify the `claude` command is on PATH or use the generated local JSON. |
 | Codex CLI missing | Run setup without `--codex` to get the local command and arguments for another client. |
 | Server already exists | Inspect the previous entry before replacing it. Repeating setup with identical options is safe. |
 | No tools appear | Reconnect after setup. Check the client log and ensure the project folder hasn't moved. Rerun setup if needed. |
@@ -206,7 +168,7 @@ force a fresh index. When using a custom `--cache-dir`, give each profile and
 deck scope a separate directory. Indexes contain private study data. The
 default installer puts them under the Anki Agent data directory in `mcp-cache`.
 
-For clients that require local HTTP, run the generated command with
+For clients that require local HTTP, replace any `--enable-edits` with `--read-only` in the generated command and add
 `--transport streamable-http --port 8766` and keep that process running. Use
 `http://127.0.0.1:8766/mcp`. The server binds only to loopback, checks Host and
 Origin, and has no remote authentication. Do not publish or tunnel it.
@@ -246,7 +208,7 @@ Origin, and has no remote authentication. Do not publish or tunnel it.
 | `get_note_image` | One note-referenced local PNG/JPEG/GIF/WebP, at most 5 MiB. No remote fetching, OCR, arbitrary file access, or SVG rendering. |
 | `get_card_states` | Snapshot card IDs, ordinals, queues, and new/suspended/review state for up to 100 note GUIDs. Reports snapshot time and deck scope; unavailable for TSV sources. |
 
-The MCP server has no AnkiConnect integration or dependency. Results include
+Results include
 `nid:` queries you can paste into Anki's browser yourself.
 
 Mature means a review-phase card with a scheduled interval of **at least 21
@@ -313,3 +275,8 @@ pagination, offline snapshot card states, image containment, failed-build recove
 coherent WAL snapshots, real SDK tool discovery/calls, and a real STDIO subprocess.
 
 Native tests create disposable collections. Set `ANKI_TEST_PYTHON` to the Anki Python executable to require these tests on machines without automatic detection.
+
+
+## Numeric ID lookups
+
+Use an exact `tag_prefix` from your collection in place of the older `exam` and `bank` arguments. For example, a tag `Practice::SetA::123` matches `{"question_ids":["123"], "tag_prefix":"Practice::SetA"}`. Discover paths with `browse_tags(id_branches=true)`. The server ships without question content, decks or mapping tables. Only share content with a client or model when you have permission to do so.

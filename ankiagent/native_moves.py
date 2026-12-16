@@ -44,10 +44,11 @@ def check_cards(col, record, side):
     for move in record["moves"]:
         card = col.get_card(move["card_id"])
         name = move[side]
+        suspended = record.get("suspension", move["suspended"]) if side == "to" else move["suspended"]
         if (scope and name != scope and not name.startswith(scope + "::")
                 or names.get(card.did) != name or card.odid or card.nid != move["nid"]
                 or col.get_note(card.nid).guid != move["guid"]
-                or (card.queue == -1) != move["suspended"]):
+                or (card.queue == -1) != suspended):
             raise ValueError("A card changed or is filtered/outside scope. Preview again.")
 
 
@@ -84,6 +85,11 @@ def apply(col, path, record):
     anchor = col.add_custom_undo_entry("AnkiAgent deck moves")
     try:
         for name, ids in batches.items():
+            if "suspension" in record:
+                change = col.sched.suspend_cards if record["suspension"] else col.sched.unsuspend_cards
+                change(ids)
+                col.merge_undo_entries(anchor)
+                continue
             did = col.decks.id_for_name(name)
             if did is None:
                 did = col.decks.add_normal_deck_with_name(name).id

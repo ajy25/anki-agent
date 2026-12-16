@@ -2,7 +2,7 @@
 
 The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demo and the dated price comparison under Desktop pricing. The demo shows Desktop 1.3.1.
 
-The MCP source version comes from `VERSION`. Desktop uses the latest published Mac installer, which can have an earlier version. Keep the read-only setup prompt identical in the README and the MCP section of the site.
+The MCP source version comes from `VERSION`. Desktop uses the latest published Mac installer, which can have an earlier version. Keep the assistant setup prompt identical in the README and the MCP section of the site.
 
 ## Edit the site
 
