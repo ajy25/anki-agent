@@ -15,27 +15,22 @@ from .providers import PROVIDERS, desktop_provider
 from .parse import list_anki_decks, looks_like_anki_collection
 
 
-def validate_key(key: str, provider: str = "groq") -> None:
+def validate_key(key: str, provider: str = "openrouter") -> None:
     provider = desktop_provider(provider)
     info = PROVIDERS[provider]
     label, prefix = info["label"], info["prefix"]
     if not key.startswith(prefix) or any(char.isspace() for char in key):
         raise ValueError(f"Enter your {label} API key starting with {prefix}.")
     try:
-        if provider == "openrouter":
-            # /models is public and cannot validate a key. /key authenticates
-            # without spending credits or sending any deck content.
-            import httpx
-            with httpx.Client(timeout=10) as client:
-                response = client.get("https://openrouter.ai/api/v1/key",
-                                      headers={"Authorization": f"Bearer {key}"})
-                response.raise_for_status()
-                if not isinstance(response.json().get("data"), dict):
-                    raise RuntimeError("Invalid key response")
-        else:
-            from groq import Groq
-            with Groq(api_key=key, timeout=10, max_retries=0) as client:
-                client.models.list()
+        # /models is public and cannot validate a key. /key authenticates
+        # without spending credits or sending any deck content.
+        import httpx
+        with httpx.Client(timeout=10) as client:
+            response = client.get("https://openrouter.ai/api/v1/key",
+                                  headers={"Authorization": f"Bearer {key}"})
+            response.raise_for_status()
+            if not isinstance(response.json().get("data"), dict):
+                raise RuntimeError("Invalid key response")
     except Exception as error:
         code = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
         if code in (401, 403):
@@ -64,12 +59,9 @@ class DesktopManager:
         self.config = self.store.read() or {
             "deck_path": os.environ.get("DECK_PATH", ""),
             "deck_name": os.environ.get("DECK_NAME", ""), "enable_hotkey": bool(os.environ.get("HOTKEY")),
-            "provider": os.environ.get("LLM_PROVIDER", "groq"),
         }
-        try:
-            self.config["provider"] = desktop_provider(self.config.get("provider"))
-        except ValueError:
-            self.config["provider"] = "groq"
+        # Older settings may name Groq. Retain the deck and read only the OpenRouter key.
+        self.config["provider"] = "openrouter"
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         self.requests_done = threading.Condition(self.lock)
@@ -77,10 +69,6 @@ class DesktopManager:
         self.state_lock = threading.Lock()
         self.status = "setup"
         self.message = ""
-        try:
-            self.key_available = bool(self.store.get_key(self.config["provider"]))
-        except RuntimeError:
-            self.key_available = False
         self.backend = None
         self.backend_factory = backend_factory or self._load_backend
         self.on_ready = None
@@ -121,19 +109,15 @@ class DesktopManager:
                 name = self.config.get("deck_name") or ""
                 if name and name not in decks:
                     raise ValueError("That deck is no longer in this profile. Choose a deck again.")
-                keys = {p: self.store.get_key(p) for p in PROVIDERS}
-                available = [p for p, key in keys.items() if key]
-                self.key_available = bool(available)
-                if not available:
-                    raise ValueError("Add a Groq or OpenRouter API key to finish setup.")
-                provider = self.config.get("provider")
-                if provider not in available:
-                    provider = available[0]
+                key = self.store.get_key()
+                if not key:
+                    raise ValueError("Add an OpenRouter API key to finish setup. Your deck selection is saved.")
+                from . import semantic
+                semantic.detach()
                 os.environ.pop("LLM_MODEL", None)
-                os.environ.update(DECK_PATH=str(path), DECK_NAME=name, LLM_PROVIDER=provider,
-                    ANKIAGENT_PROVIDERS=",".join(available), ANKIAGENT_CACHE_DIR=str(self.store.root / "cache"))
-                for p, info in PROVIDERS.items():
-                    os.environ[info["key_env"]] = keys[p]
+                os.environ.update(DECK_PATH=str(path), DECK_NAME=name, LLM_PROVIDER="openrouter",
+                    OPENROUTER_API_KEY=key, ANKIAGENT_PROVIDERS="openrouter",
+                    ANKIAGENT_CACHE_DIR=str(self.store.root / "cache"))
                 from .llm_client import reset_clients
                 reset_clients()
                 self.backend = self.backend_factory(path, name)
@@ -144,18 +128,18 @@ class DesktopManager:
             self._set_status("setup", str(error))
 
     def _load_backend(self, path, name):
-        from . import ingest, llm_client, search
+        from . import ingest, search
         from .media import resolve_media_dir
         ingest.DECK_PATH, ingest.DECK_NAME = path, name or None
         ingest.CACHE_DIR = self.store.root / "cache"
         ingest.DB_PATH = ingest.CACHE_DIR / "anki.db"
         search.DB_PATH = ingest.DB_PATH
         search.reset_conn()
-        # The first import builds the index here, on the background thread.
         module = importlib.import_module("ankiagent.app")
         ingest.ensure_built()
+        from . import semantic
+        semantic.attach()
         module.app.config["MEDIA_DIR"] = resolve_media_dir(path)
-        llm_client.reset_clients()
         return module.app
 
 
@@ -217,39 +201,20 @@ def create_desktop_app(manager: DesktopManager, key_validator=validate_key):
             name = str(data.get("deck", "")).strip()
             if name and name not in names:
                 raise ValueError("Choose a deck from the list.")
-            # Accept both key fields in one save. Validate every new key before
-            # writing either, and retain saved keys when their fields are blank.
-            submitted = data.get("keys")
-            if submitted is None:  # compatibility with older setup pages
-                provider = desktop_provider(data.get("provider") or manager.config.get("provider"))
-                submitted = {provider: data.get("key", "")}
-            if not isinstance(submitted, dict) or any(p not in PROVIDERS for p in submitted):
-                raise ValueError("Use the Groq and OpenRouter key fields in Setup.")
-            new_keys = {p: str(value).strip() for p, value in submitted.items() if str(value).strip()}
-            for p, key in new_keys.items():
-                key_validator(key, p)
-            available = []
-            effective_keys = {}
-            for p in PROVIDERS:
-                try:
-                    has_key = new_keys.get(p) or manager.store.get_key(p)
-                except RuntimeError:
-                    if not new_keys:
-                        raise
-                    has_key = False
-                if has_key:
-                    available.append(p)
-                    effective_keys[p] = has_key
-            if not available:
-                raise ValueError("Add at least one API key: Groq or OpenRouter.")
-            provider = manager.config.get("provider")
-            if provider not in available:
-                provider = available[0]
+            submitted = data.get("keys", {"openrouter": data.get("key", "")})
+            if data.get("provider", "openrouter") != "openrouter" or not isinstance(submitted, dict) or set(submitted) - {"openrouter"}:
+                raise ValueError("Use the OpenRouter key field in Setup.")
+            key = str(submitted.get("openrouter", "")).strip()
+            if key:
+                key_validator(key, "openrouter")
+            else:
+                key = manager.store.get_key()
+            if not key:
+                raise ValueError("Add an OpenRouter API key.")
             config = {"deck_path": str(path), "deck_name": name,
-                      "enable_hotkey": data.get("enable_hotkey") is True, "provider": provider}
-            manager.store.save(config, keys=effective_keys)
+                      "enable_hotkey": data.get("enable_hotkey") is True, "provider": "openrouter"}
+            manager.store.save(config, keys={"openrouter": key})
             manager.config = config
-            manager.key_available = True
             manager.prepare()
             return jsonify(ok=True)
         except (ValueError, RuntimeError, OSError) as error:
@@ -270,6 +235,10 @@ def create_desktop_app(manager: DesktopManager, key_validator=validate_key):
                     manager.active_requests += 1
             if backend is None:
                 return setup(environ, start_response)
+            if path == "/api/ambient/events":
+                # An idle reviewer subscription must release the old index
+                # when Setup starts preparing a different profile or deck.
+                environ["ankiagent.ready"] = lambda: manager.status == "ready"
             def release():
                 with manager.lock:
                     manager.active_requests -= 1

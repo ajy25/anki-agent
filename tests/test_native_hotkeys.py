@@ -74,6 +74,24 @@ class NativeHotkeyTests(unittest.TestCase):
         self.assertIsNone(shortcut._handler)
 
 
+class WindowPlacementTests(unittest.TestCase):
+    def test_right_half_uses_visible_bounds_of_window_display(self):
+        launcher = importlib.import_module("launcher")
+        native = Mock()
+        with patch.object(launcher.sys, "platform", "darwin"), \
+             patch.dict("sys.modules", {"AppKit": SimpleNamespace(NSScreen=Mock())}):
+            for bounds, expected in [
+                (((-1440, 60), (1440, 800)), ((-720, 60), (720, 800))),
+                (((55, 0), (1225, 770)), ((668, 0), (612, 770))),
+            ]:
+                with self.subTest(bounds=bounds):
+                    native.screen.return_value.visibleFrame.return_value = bounds
+                    launcher._fit_to_screen(SimpleNamespace(native=native))
+                    native.setFrame_display_.assert_called_once_with(expected, False)
+                    native.reset_mock()
+        self.assertLessEqual(launcher.MIN_WINDOW_SIZE[0], 360)
+
+
 class ShortcutLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.launcher = importlib.import_module("launcher")

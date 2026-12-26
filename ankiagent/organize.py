@@ -48,6 +48,8 @@ def refresh_index():
             raise ValueError("Collection unavailable. Finish syncing and retry.")
         ingest.ensure_built(force=True)
         search.reset_conn()
+        from . import semantic
+        semantic.attach()
         _previews.clear()
 
 

@@ -1,4 +1,5 @@
 """Bootstrap the optional server with a stock Python 3 interpreter."""
+import json
 from pathlib import Path
 import os
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 
 if __name__ == "__main__" and not all((Path(__file__).resolve().parent / name).is_file() for name in (
+    "ankiagent/mcp_local.py", "ankiagent/mcp_semantic.py", "ankiagent/semantic.py", "requirements-mcp-local.txt",
     "run_mcp.py", "requirements-mcp.txt", "ankiagent/mcp_setup.py", "ankiagent/mcp_server.py",
     "ankiagent/anki_runtime.py", "ankiagent/native_moves.py", "ankiagent/native_workspace.py",
     "ankiagent/mcp_workspace.py", "ankiagent/collection_source.py", "ankiagent/retrieval.py",
@@ -24,7 +26,7 @@ def run(*command):
     subprocess.run(command, check=True, stdout=sys.stderr)
 
 
-def install():
+def install(*, local=False):
     uv = shutil.which("uv")
     if not PYTHON.is_file():
         if ENV.exists():
@@ -41,20 +43,62 @@ def install():
         PYTHON, "-c", "import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 12))"
     ]):
         raise ValueError(f"Rename {ENV} and rerun setup to create an isolated Python 3.12+ environment.")
-    requirements = ROOT / "requirements-mcp.txt"
+    requirements = ["-r", ROOT / "requirements-mcp.txt"]
+    if local:
+        print("Installing optional CPU embedding dependencies for MiniLM…", file=sys.stderr)
+        requirements.extend(["-r", ROOT / "requirements-mcp-local.txt"])
     if uv:
-        run(uv, "pip", "install", "--quiet", "--python", PYTHON, "-r", requirements)
+        run(uv, "pip", "install", "--quiet", "--python", PYTHON, *requirements)
     else:
         if not (PYTHON.parent / ("pip.exe" if os.name == "nt" else "pip")).exists():
             run(PYTHON, "-m", "ensurepip", "--upgrade")
-        run(PYTHON, "-m", "pip", "install", "--quiet", "-r", requirements)
+        run(PYTHON, "-m", "pip", "install", "--quiet", *requirements)
+
+
+def choose_index(plan):
+    """The interactive installer asks once. Scripts use --index or the lightweight default."""
+    local, cloud = plan["local"], plan["openrouter"]
+    print(f"\n{plan['why']}\nScope: {local['deck']} ({local['total']:,} notes with text).", file=sys.stderr)
+    if not local["total"]:
+        return "skip"
+    print(f"  1. Local MiniLM — {local['action']}, {local['remaining']:,} pending. "
+          "Downloads model (~90 MB) and larger runtime if needed. No embedding fees.\n"
+          f"  2. OpenRouter — {cloud['action']}, {cloud['remaining']:,} pending "
+          f"(estimated US${cloud['estimate']:.6f}). Sends plain fronts, backs including cloze answers, "
+          "and future text queries to OpenRouter and its provider. Queries can also cost credits.\n"
+          "  3. Skip semantic search.", file=sys.stderr)
+    choices = {"1": "local", "2": "openrouter", "3": "skip",
+               "local": "local", "openrouter": "openrouter", "skip": "skip", "": "skip"}
+    while True:
+        print("Choose 1, 2 or 3 [3] ", end="", file=sys.stderr, flush=True)
+        answer = sys.stdin.readline().strip().casefold()
+        if answer in choices:
+            return choices[answer]
+
+
+def interactive_setup(command):
+    preview = subprocess.check_output([*command, "--index", "preview"], cwd=ROOT, text=True)
+    plan = json.loads(preview)
+    option = choose_index(plan)
+    if option == "local":
+        install(local=True)
+    elif option == "openrouter" and not plan["openrouter_key_configured"]:
+        print("Save a key for MCP in a private plaintext file? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().casefold() in ("y", "yes"):
+            subprocess.run([PYTHON, "-m", "ankiagent.mcp_setup", "--save-openrouter-key"], cwd=ROOT, check=True)
+        else:
+            print("Skipping semantic search. You can set OPENROUTER_API_KEY and rerun setup later.", file=sys.stderr)
+            option = "skip"
+    command.extend(["--index", option])
+    if option != "skip":
+        command.extend(["--index-plan", plan[option]["plan"]])
 
 
 if __name__ == "__main__":
     args = parse_args()  # Handle --help and invalid arguments before installing anything.
     try:
         print("Preparing the AnkiAgent MCP environment…", file=sys.stderr)
-        install()
+        install(local=args.index == "local")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"AnkiAgent setup failed. {error}")
     # Keep relative collection/cache arguments relative to the invoking directory.
@@ -70,4 +114,10 @@ if __name__ == "__main__":
             command.append(flag)
         elif isinstance(value, str):
             command.extend([flag, value])
+    if (sys.stdin.isatty() and sys.stderr.isatty() and not args.index and not args.save_openrouter_key
+            and not args.semantic_search and not args.local_semantic_search):
+        try:
+            interactive_setup(command)
+        except (ValueError, OSError, subprocess.CalledProcessError):
+            sys.exit("Could not prepare semantic search. Retry setup or use --index skip for standard search.")
     sys.exit(subprocess.call(command, cwd=ROOT))

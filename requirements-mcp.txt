@@ -2,3 +2,4 @@
 # Keep the supported 1.x SDK API used by this adapter stable.
 mcp==1.29.1
 python-dotenv>=1.0
+httpx>=0.27,<1  # Optional OpenRouter vector queries

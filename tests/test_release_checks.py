@@ -21,7 +21,7 @@ class ReleaseChecksTests(unittest.TestCase):
         self.label = f"Anki-Agent-{self.version}-macOS-arm64-preview"
         self.manifest_path = self.root / f"{self.label}.json"
         self.manifest = {"version": self.version, "architecture": "arm64", "notarized": False,
-            "source_revision": "a" * 40,
+            "source_revision": "a" * 40, "dependencies": release.read_pins(),
             "smoke_test": {**dict.fromkeys(release.SMOKE_CHECKS, True), "architecture": "arm64"},
             "files": {}}
         for extension in ("dmg", "zip"):
@@ -52,6 +52,22 @@ class ReleaseChecksTests(unittest.TestCase):
         self.assertEqual(release.validate_artifacts(self.root, self.version, "a" * 40), self.manifest)
         with self.assertRaisesRegex(ValueError, "source revision"):
             release.validate_artifacts(self.root, self.version, "b" * 40)
+
+    def test_local_dependency_override_is_explicit_and_cannot_be_promoted(self):
+        self.manifest["dependencies"]["httpx"] = "0.0.0"
+        self.save_manifest()
+        with self.assertRaisesRegex(ValueError, "cannot be released"):
+            release.validate_artifacts(self.root, self.version, allow_local_preview=True)
+        self.manifest["local_preview"] = True
+        self.save_manifest()
+        with self.assertRaisesRegex(ValueError, "differences"):
+            release.validate_artifacts(self.root, self.version, allow_local_preview=True)
+        self.manifest["dependency_differences"] = release.dependency_differences(self.manifest["dependencies"])
+        self.save_manifest()
+        release.validate_artifacts(self.root, self.version, allow_local_preview=True)
+        for options in ({}, {"revision": "a" * 40, "allow_local_preview": True}):
+            with self.assertRaisesRegex(ValueError, "cannot be released"):
+                release.validate_artifacts(self.root, self.version, **options)
 
     def test_changed_installer_fails_even_when_size_is_unchanged(self):
         path = self.root / f"{self.label}.dmg"

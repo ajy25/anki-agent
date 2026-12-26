@@ -10,7 +10,6 @@ import importlib.util
 from pathlib import Path
 import platform
 import plistlib
-import subprocess
 import struct
 import sys
 import tempfile
@@ -18,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "Anki Agent"
-DEPENDENCIES = ("flask", "dotenv", "bleach", "webview", "groq", "objc", "Security")
+DEPENDENCIES = ("flask", "dotenv", "bleach", "webview", "openai", "httpx", "objc", "Security")
 
 # Finder does not inherit the terminal's activated environment or working
 # directory. This bootstrap reads both from the app's generated configuration.

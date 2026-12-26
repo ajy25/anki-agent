@@ -28,6 +28,18 @@ class Stream:
         self.closed = True
 
 
+def after_search(create):
+    """Model the mandatory first round before testing answer streaming in isolation."""
+    def request(**kwargs):
+        if isinstance(kwargs.get("tool_choice"), dict):
+            tool = NS(index=0, id="lookup", function=NS(name="search_deck", arguments='{"query":"heart"}'))
+            hit = chunk(tools=[tool], finish="tool_calls")
+            hit.usage = dict(prompt_tokens=0, completion_tokens=0, cost=0)
+            return Stream([hit])
+        return create(**kwargs)
+    return client_for(request)
+
+
 def client_for(create):
     return NS(chat=NS(completions=NS(create=create)))
 
@@ -35,14 +47,158 @@ def client_for(create):
 class StreamingTests(unittest.TestCase):
     def setUp(self):
         for patcher in (
-            patch.dict(os.environ, {"LLM_PROVIDER": "groq", "LLM_MODEL": "openai/gpt-oss-120b"}),
+            patch.dict(os.environ, {"LLM_PROVIDER": "openrouter", "LLM_MODEL": "openai/gpt-6-luna"}),
             patch.object(llm.time, "sleep"),
+            patch.object(llm.search, "fast_search", return_value=[]),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_ambient_holds_comparison_until_both_sources_can_be_checked(self):
+        related = [{"guid": "b", "front": "Beta", "back": "Lower"}]
+        opening = "**Alpha** increases the signal [1].\n\n**Pharmacology**\n- **Target** — Alpha [1].\n\n"
+        first = "- **Alpha** — higher [1].\n"
+        second = "- **Beta** — lower [2]."
+        for hits, bullet1, bullet2, keep in (
+            (related, first, second, True),
+            ([], first, second, False),  # An unverified preloaded neighbor alone is insufficient.
+            (related, first, second.replace("[2]", "[99]"), False),
+            (related, first, second.replace("[2]", "[1]"), False),
+            (related, first.replace("[1]", ""), second, False),
+            (related, first, second.replace("[2]", ""), False),
+        ):
+            with self.subTest(hits=len(hits), first=bullet1, second=bullet2):
+                events = []
+                call = NS(index=0, id="alt", function=NS(name="search_deck", arguments='{"query":"beta lower"}'))
+                create = Mock(side_effect=[
+                    Stream([chunk(tools=[call], finish="tool_calls")]),
+                    Stream([chunk(text=opening + "**Te"), chunk(text="ll them ap"),
+                            chunk(text="art**\n" + bullet1), chunk(text=bullet2, finish="stop")]),
+                ])
+                with patch.object(llm, "get_client", return_value=client_for(create)), \
+                        patch.object(llm.search, "related_notes", return_value=related), \
+                        patch.object(llm.search, "fast_search", return_value=hits) as lookup:
+                    answer, sources, debug = llm.tutor_chat(
+                        [{"role":"user","content":"Alpha"}], deck="Scope",
+                        review_note={"guid":"a", "front":"Alpha"}, on_event=events.append)
+                self.assertEqual(lookup.call_args.args[0], "beta lower")
+                self.assertEqual(lookup.call_args.kwargs["deck"], "Scope")
+                self.assertEqual(create.call_args_list[0].kwargs["tool_choice"]["function"]["name"], "search_deck")
+                partial = "".join(e["text"] for e in events if e["event"] == "answer_delta")
+                self.assertEqual(partial, opening)
+                self.assertTrue(answer.startswith(opening.strip()))
+                self.assertEqual("Tell them apart" in answer, keep)
+                self.assertEqual("Beta" in answer, keep)
+                self.assertEqual(bool(debug.get("comparison_omitted")), not keep)
+                self.assertEqual(debug["cited"], [1, 2] if keep else [1])
+                self.assertEqual([s["ref"] for s in sources if s["cited"]], ["1", "2"] if keep else ["1"])
+                self.assertEqual(create.call_count, 2)
+
+    def test_ambient_keeps_multiple_verified_alternatives_and_filters_only_invalid_ones(self):
+        hits = [{"guid": "b", "front": "Beta", "back": "Low"}, {"guid": "c", "front": "Gamma", "back": "High"}]
+        neighbors = hits + [{"guid": "d", "front": "Noise", "back": "Unrelated"}]
+        opening = "Alpha [1].\n\n"
+        section = "### Tell them apart\n- Alpha [1].\n- Beta [2].\n"
+        extra = "\n\n**Extra context**\nAn analogy."
+        for bad in ("", "- Unsupported [99].\n", "- Same card [1].\n",
+                    "- Preloaded only [4].\n", "- Missing citation.\n"):
+            with self.subTest(bad=bad):
+                events = []
+                create = Mock(return_value=Stream([
+                    chunk(text=opening + section + bad),
+                    chunk(text="- Gamma [3]." + extra, finish="stop"),
+                ]))
+                with patch.object(llm, "get_client", return_value=after_search(create)), \
+                        patch.object(llm.search, "related_notes", return_value=neighbors), \
+                        patch.object(llm.search, "fast_search", return_value=hits):
+                    answer, sources, debug = llm.tutor_chat(
+                        [{"role": "user", "content": "Alpha"}],
+                        review_note={"guid": "a", "front": "Alpha"}, on_event=events.append)
+                partial = "".join(e["text"] for e in events if e["event"] == "answer_delta")
+                self.assertEqual(partial, opening)
+                self.assertEqual(answer, opening + section + "- Gamma [3]." + extra + "\n\n**Deck yield** · Untagged")
+                self.assertEqual(debug["cited"], [1, 2, 3])
+                self.assertEqual([s["ref"] for s in sources if s["cited"]], ["1", "2", "3"])
+                self.assertNotIn("comparison_omitted", debug)
+                self.assertEqual(bool(debug.get("comparison_filtered")), bool(bad))
+
+    def test_multiple_comparisons_require_a_valid_anchor_and_one_other_source(self):
+        opening = "Answer [1]."
+        heading = "\n\n**Tell them apart**\n"
+        for bullets in ("1. A [9]\n2. B [2]\n3. C [3]", "- A [1]\n- B [1]\n- C [8]"):
+            self.assertEqual(llm._check_ambient_comparison(opening + heading + bullets, {2, 3}), opening)
+        valid = opening + heading + "1. A [1]\n2. B [2]\n3. C [3]"
+        self.assertEqual(llm._check_ambient_comparison(valid + "\n4. D [99]", {2, 3}), valid)
+
+    def test_ambient_ignores_unsearched_draft_and_keeps_clinical_section(self):
+        for ignored in (Stream([chunk(text="Premature answer", finish="stop")]),
+                        RuntimeError("tool_choice is not supported")):
+            events = []
+            response = ("Answer [1].\n\n### Tell them apart\n- One [1].\n- Fiction [7].\n\n"
+                        "**Pathology**\n- **Site** — Example [1].")
+            create = Mock(side_effect=[ignored, Stream([chunk(text=response, finish="stop")])])
+            with patch.object(llm, "get_client", return_value=client_for(create)), \
+                    patch.object(llm.search, "related_notes", return_value=[
+                        {"guid": "unrelated", "front":"Noise", "back":"Other"}]), \
+                    patch.object(llm.search, "fast_search", return_value=[]) as lookup:
+                answer, _, debug = llm.tutor_chat(
+                    [{"role":"user","content":"Afferent signal"}], deck="Study",
+                    review_note={"guid":"current","front":"Afferent signal"}, on_event=events.append)
+            self.assertTrue(debug["tool_choice_fallback"])
+            self.assertEqual(lookup.call_args.args[0], "Afferent signal")
+            self.assertEqual(lookup.call_args.kwargs["deck"], "Study")
+            self.assertNotIn("Premature", str(events))
+            self.assertNotIn("Fiction", str(events))
+            self.assertNotIn("Fiction", answer)
+            self.assertIn("**Pathology**", answer)
+            self.assertEqual(create.call_count, 2)
+
+    def test_openrouter_usage_includes_retries_and_cached_input_once(self):
+        first = chunk(text="Your message is empty.", finish="stop")
+        first.usage = NS(prompt_tokens=1000, completion_tokens=20,
+                                   prompt_tokens_details=NS(cached_tokens=400))
+        second = chunk(text="Answer.", finish="stop")
+        second.usage = {"prompt_tokens": 2000, "completion_tokens": 80}
+        repeated = NS(choices=[], usage=second.usage)
+        create = Mock(side_effect=[Stream([first]), Stream([second, repeated])])
+        events = []
+        with patch.object(llm, "get_client", return_value=after_search(create)):
+            answer, _, debug = llm.tutor_chat([{"role":"user", "content":"Explain"}], on_event=events.append)
+        self.assertEqual(answer, "Answer.")
+        self.assertEqual(debug["response_retries"], 1)
+        usage = debug["usage"]
+        self.assertEqual((usage["input_tokens"], usage["output_tokens"]), (3000, 100))
+        self.assertAlmostEqual(usage["cost_usd"], (2600 * .10 + 400 * .01 + 100 * .50) / 1e6)
+        self.assertFalse(usage["estimated"])
+        self.assertEqual([e["usage"] for e in events if e["event"] == "usage"][-1], usage)
+
+    def test_nonstreamed_tools_and_forced_finalization_count_together(self):
+        tool = NS(id="call", function=NS(name="search_deck", arguments='{"query":"heart"}'))
+        def response(text, tools, cost):
+            return NS(choices=[NS(message=NS(tool_calls=tools, content=text))],
+                      usage=NS(prompt_tokens=50, completion_tokens=10, cost=cost))
+        create = Mock(side_effect=[response("", [tool], 0.0), response("Finished.", [], .001)])
+        with patch.object(llm, "get_client", return_value=client_for(create)), \
+             patch.object(llm.search, "fast_search", return_value=[]):
+            _, _, debug = llm.tutor_chat([{"role":"user", "content":"Question"}], max_iterations=1)
+        self.assertTrue(debug["forced_finalize"])
+        self.assertEqual(debug["usage"], dict(input_tokens=100, output_tokens=20, cost_usd=.001,
+                                               estimated=False, unpriced=False))
+
+    def test_missing_counts_estimate_text_and_include_tool_schemas(self):
+        events = []
+        stream = Stream([chunk(text="Four", reasoning="More", finish="stop")])
+        with patch.object(llm, "get_client", return_value=after_search(Mock(return_value=stream))):
+            _, _, debug = llm.tutor_chat([{"role":"user", "content":"Test"}], on_event=events.append)
+        usage = debug["usage"]
+        self.assertTrue(usage["estimated"])
+        self.assertGreater(usage["input_tokens"], len(llm.TUTOR_AGENT_SYSTEM) // 4)
+        self.assertEqual(usage["output_tokens"], 2)
+        self.assertGreater(usage["cost_usd"], 0)
+        self.assertNotIn("Four", str(usage))
+
     def test_tokens_emit_before_completion_for_both_models(self):
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             events = []
             def tokens():
                 yield chunk(reasoning="Look ")
@@ -53,12 +209,12 @@ class StreamingTests(unittest.TestCase):
                 yield chunk(text="world.", finish="stop")
             stream = Stream(tokens())
             create = Mock(return_value=stream)
-            with patch.object(llm, "get_client", return_value=client_for(create)):
+            with patch.object(llm, "get_client", return_value=after_search(create)):
                 answer, _, debug = llm.tutor_chat(
                     [{"role": "user", "content": "Explain this card"}], model=model, on_event=events.append,
                 )
             self.assertEqual(answer, "Hello world.")
-            self.assertEqual(debug["thinking"][0]["text"], "Look at the card.")
+            self.assertEqual(debug["thinking"][-1]["text"], "Look at the card.")
             self.assertTrue(stream.closed)
             self.assertTrue(create.call_args.kwargs["stream"])
             self.assertEqual([e["text"] for e in events if e["event"] == "answer_delta"], ["Hello ", "world."])
@@ -92,7 +248,7 @@ class StreamingTests(unittest.TestCase):
         second = Stream([chunk(text="Complete answer.", finish="stop")])
         create = Mock(side_effect=[first, second])
         events = []
-        with patch.object(llm, "get_client", return_value=client_for(create)), self.assertLogs("ankiagent.llm", level="WARNING"):
+        with patch.object(llm, "get_client", return_value=after_search(create)), self.assertLogs("ankiagent.llm", level="WARNING"):
             answer, _, debug = llm.tutor_chat(
                 [{"role": "user", "content": "Explain this"}], on_event=events.append,
             )
@@ -103,7 +259,7 @@ class StreamingTests(unittest.TestCase):
         self.assertTrue(first.closed)
 
     def test_named_tool_rejection_clears_partial_stream_before_recovery(self):
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 def rejected():
                     yield chunk(reasoning="This is a greeting.")
@@ -125,6 +281,8 @@ class StreamingTests(unittest.TestCase):
                         visible_answer += event["text"]
                 self.assertEqual(answer, "How can I help?")
                 self.assertEqual(visible_answer, answer)
+                self.assertFalse(any(e.get("text") == "Discard this partial reply" for e in events))
+                self.assertEqual(debug["agent_trace"][0]["tool"], "search_deck")
                 self.assertEqual(sources, [])
                 self.assertTrue(first.closed and second.closed)
                 self.assertEqual(create.call_count, 2)
@@ -140,7 +298,7 @@ class StreamingTests(unittest.TestCase):
         def emit(event):
             if event["event"] == "answer_delta":
                 cancelled.set()
-        with patch.object(llm, "get_client", return_value=client_for(create)):
+        with patch.object(llm, "get_client", return_value=after_search(create)):
             with self.assertRaises(llm.TutorCancelled):
                 llm.tutor_chat([{ "role": "user", "content": "Explain this"}], on_event=emit, cancelled=cancelled)
         self.assertTrue(stream.closed)
@@ -200,7 +358,7 @@ class StreamingTests(unittest.TestCase):
             yield chunk(text="answer.", finish="stop")
             finished.set()
         create = Mock(return_value=Stream(tokens()))
-        with patch.object(llm, "get_client", return_value=client_for(create)):
+        with patch.object(llm, "get_client", return_value=after_search(create)):
             response = app_module.app.test_client().post("/api/tutor", json={
                 "messages": [{"role": "user", "content": "Explain this"}], "stream": True,
             }, buffered=False)

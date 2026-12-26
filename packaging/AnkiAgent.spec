@@ -8,10 +8,11 @@ root = Path(SPECPATH).parent
 identity = os.environ.get("MACOS_CODESIGN_IDENTITY") or None
 arch = os.environ.get("ANKIAGENT_ARCH") or platform.machine()
 notices = [(str(root / "LICENSE"), ".")]
-for package in ("flask", "groq", "openai", "python-dotenv", "bleach", "pywebview", "pyobjc-core"):
+for package in ("flask", "httpx", "openai", "python-dotenv", "bleach", "pywebview", "pyobjc-core"):
     notices.extend(copy_metadata(package))
 analysis = Analysis([str(root / "desktop_entry.py")], pathex=[str(root)], binaries=[],
     datas=[(str(root / "ankiagent" / "native_moves.py"), "ankiagent"),
+           (str(root / "ankiagent" / "ambient_addon.py"), "ankiagent"),
            (str(root / "ankiagent" / "templates"), "ankiagent/templates"),
            (str(root / "ankiagent" / "static"), "ankiagent/static"), *notices],
     hiddenimports=["ankiagent.app", "ankiagent.ingest", "ankiagent.llm", "ankiagent.search",

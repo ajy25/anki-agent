@@ -28,7 +28,7 @@ class EnvCredentials:
     def __init__(self, root: Path):
         self.path = root / ".env"
 
-    def get(self, provider: str = "groq") -> str:
+    def get(self, provider: str = "openrouter") -> str:
         key_env = PROVIDERS[desktop_provider(provider)]["key_env"]
         try:
             if not self.path.exists():
@@ -38,7 +38,7 @@ class EnvCredentials:
         except (OSError, UnicodeError):
             raise RuntimeError("Could not read the saved API key. Open Setup and save your key again.") from None
 
-    def set(self, key: str, provider: str = "groq") -> None:
+    def set(self, key: str, provider: str = "openrouter") -> None:
         self.set_many({desktop_provider(provider): key})
 
     def set_many(self, keys: dict[str, str]) -> None:
@@ -71,8 +71,8 @@ class SettingsStore:
         self.vault = vault if vault is not None else EnvCredentials(self.root)
 
     def get_key(self, provider: str | None = None) -> str:
-        provider = desktop_provider(provider or self.read().get("provider"))
-        saved = self.vault.get() if provider == "groq" else self.vault.get(provider)
+        provider = desktop_provider(provider)
+        saved = self.vault.get(provider)
         # Source launches can supply an initial key via the environment. Once
         # Setup has been saved, a missing file must not revive a stale env key.
         return saved or (os.environ.get(PROVIDERS[provider]["key_env"], "") if not self.path.exists() else "")
@@ -99,10 +99,7 @@ class SettingsStore:
             if keys:
                 self.vault.set_many(keys)
             elif key:
-                if provider == "groq":
-                    self.vault.set(key)
-                else:
-                    self.vault.set(key, provider)
+                self.vault.set(key, provider)
             os.replace(temporary, self.path)
         finally:
             Path(temporary).unlink(missing_ok=True)

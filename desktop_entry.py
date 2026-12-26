@@ -1,7 +1,6 @@
 """Frozen app entry point; keep logs and mutable files outside the bundle."""
 from pathlib import Path
 import json
-import os
 import sys
 import tempfile
 
@@ -23,13 +22,24 @@ def smoke_test(report: Path):
     import importlib.util
     assert importlib.util.find_spec("webview.platforms.cocoa") is not None
     root = Path(ankiagent.__file__).parent
-    for relative in ("templates/setup.html", "templates/index.html", "static/setup.js", "static/app.js", "static/app.css"):
+    for relative in ("templates/setup.html", "templates/index.html", "static/setup.js", "static/setup.css", "static/app.js",
+                     "static/app.css", "ambient_addon.py"):
         assert (root / relative).is_file(), relative
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
         store = SettingsStore(temporary / "preferences")
-        store.vault.set("gsk_local_smoke_test_only")
-        assert store.get_key() == "gsk_local_smoke_test_only"
+        # First run must work before any keys, profile, or add-on are present.
+        manager = DesktopManager(store=store)
+        application, _ = create_desktop_app(manager)
+        client = Client(application, Response)
+        page = client.get("/", base_url="http://127.0.0.1")
+        assert b"Set up Anki Agent" in page.data
+        checkbox = page.data.split(b'id="setup-ambient"', 1)[1].split(b">", 1)[0]
+        assert b'type="checkbox"' in checkbox and b"checked" not in checkbox
+        assert not store.root.exists()
+        page.close()
+        store.vault.set("sk-or-local-smoke-test-only")
+        assert store.get_key() == "sk-or-local-smoke-test-only"
         assert store.vault.path.stat().st_mode & 0o777 == 0o600
         manager = DesktopManager(store=store)
         application, _ = create_desktop_app(manager)
@@ -62,28 +72,80 @@ def smoke_test(report: Path):
             result = client.get("/api/stats", base_url="http://127.0.0.1")
             assert result.get_json()["notes"] == expected, result.data
             result.close()
-        # Both provider keys and the reloaded model catalog must also work in
-        # the frozen app. Synthetic keys only; no inference/network request.
-        store.vault.set("sk-or-smoke-not-real", "openrouter")
-        manager.config["provider"] = "openrouter"
-        store.save(manager.config)
-        manager._prepare()
-        assert manager.status == "ready", manager.message
         page = client.get("/", base_url="http://127.0.0.1")
         assert b'openai/gpt-6-luna' in page.data
-        assert b'google/gemini-3.8-flash' in page.data
-        assert b'openai/gpt-oss-120b' in page.data
+        assert b'deepseek/deepseek-v4.1-flash-1214' in page.data
+        assert b'tencent/hy4.1-flash' in page.data
+        assert b'openrouter/free' in page.data and b'data-efforts="auto"' in page.data
+        assert b'id="effort-select"' in page.data and b'google/gemini-' not in page.data
+        assert b'openai/gpt-oss-120b' not in page.data
         assert b'<optgroup label="OpenRouter">' in page.data
         assert b'google/gemini-2.5-flash-lite' not in page.data
         page.close()
-        manager.config["provider"] = "groq"
-        store.save(manager.config)
-        manager._prepare()
-        assert manager.status == "ready", manager.message
+        preview = client.get("/api/semantic", base_url="http://127.0.0.1")
+        assert preview.get_json()["total"] == 1 and not preview.get_json()["enabled"]
+        preview.close()
+        # Exercise the packaged HTTP adapter, batch persistence and vector
+        # ranking using synthetic inputs only, without a live OpenRouter key.
+        import httpx
+        import time
+        from ankiagent import semantic
+        index = semantic.current()
+        def fake_embeddings(request):
+            assert request.url.path == "/api/v1/embeddings"
+            body = json.loads(request.content)
+            assert len(body["input"]) == 1 and body["model"] == semantic.MODEL
+            return httpx.Response(200, json={"data": [
+                {"index": 0, "embedding": [1.] + [0.] * (semantic.DIM - 1)}]})
+        index._client = lambda: httpx.Client(transport=httpx.MockTransport(fake_embeddings))
+        index.change("update", False, index.token)
+        deadline = time.monotonic() + 5
+        while index.running and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert index.status()["available"], index.status()["error"]
+        hybrid = client.post("/api/hybrid-search", json={"q":"unrelatedword"},
+                             base_url="http://127.0.0.1")
+        assert hybrid.get_json()["semantic"] and hybrid.get_json()["total"] == 1, hybrid.data
+        hybrid.close()
+        index.change("delete", False, index.token)
         assert collection.read_bytes() == original, "Source collection was modified"
         page = client.get("/", base_url="http://127.0.0.1")
         assert b"setup-settings" in page.data
+        assert b'id="tutor-prompt-mode"' in page.data
         assert b'id="id-search"' in page.data and b'data-mode="agent"' not in page.data
+        from ankiagent.llm_client import FREE_ROUTER, available_models, reasoning_kwargs
+        from ankiagent.tutor_usage import TutorUsage
+        for model in available_models():
+            usage = TutorUsage(model, None)
+            usage.report(0, 0, {"prompt_tokens": 1000, "completion_tokens": 50}, final=True)
+            assert not usage.total["estimated"] and not usage.total["unpriced"]
+            if model == FREE_ROUTER:
+                assert usage.total["cost_usd"] == 0 and reasoning_kwargs(model) == {}
+            else:
+                assert usage.total["cost_usd"] > 0
+        prompts = []
+        for mode in ("tutor", "ambient"):
+            response = client.get(f"/api/tutor/settings?mode={mode}", base_url="http://127.0.0.1")
+            prompts.append(response.get_json()["defaults"])
+            response.close()
+        for field in ("system_prompt", "first_turn_format"):
+            assert all(p[field] for p in prompts) and prompts[0][field] != prompts[1][field]
+        from ankiagent import llm
+        assert llm._sanitize_answer("Explanation [1,3].") == "Explanation [1][3]."
+        assert all("each comparison bullet" in p["system_prompt"] for p in prompts)
+        from io import BytesIO
+        from zipfile import ZipFile
+        # The two-column sample cards table lacks review IDs. Setup should
+        # report that locally without contacting any running Anki process.
+        status = client.get("/api/ambient/status", base_url="http://127.0.0.1")
+        assert status.get_json() == {"status": "no_cards"}
+        status.close()
+        addon = client.get("/api/ambient/addon", base_url="http://127.0.0.1")
+        with ZipFile(BytesIO(addon.data)) as package:
+            assert json.loads(package.read("manifest.json"))["package"] == "ankiagent_ambient"
+            assert b"reviewer_did_show_answer" in package.read("__init__.py")
+        addon.close()
+        assert not (store.root / "AnkiAgentAmbient.ankiaddon").exists()
         search_result = client.get("/api/search?q=sample", base_url="http://127.0.0.1")
         assert search_result.get_json()["total"] == 1
         search_result.close()
@@ -93,9 +155,10 @@ def smoke_test(report: Path):
         ids.close()
         page.close()
     report.write_text(json.dumps({"ok": True, "architecture": __import__("platform").machine(),
-                                  "launcher": True, "setup": True, "native_webview_module": True,
+                                  "launcher": True, "setup": True, "ambient_optional": True, "native_webview_module": True,
                                   "headless": True, "local_search": True, "indexing": True,
-                                  "deck_switching": True, "source_read_only": True, "openrouter": True}))
+                                  "deck_switching": True, "source_read_only": True, "openrouter": True, "semantic": True,
+                                  "citations": True}))
 
 
 if __name__ == "__main__":

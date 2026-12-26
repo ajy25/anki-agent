@@ -1,6 +1,8 @@
 # Use Anki Agent MCP from your assistant
 
-Search your notes, check study progress, build decks and [organize cards by tag](#organize-cards-by-tag). MCP runs locally without Anki Agent Desktop or a separate model API key. Your assistant receives the notes and images it requests.
+Search your notes, check study progress, build decks and [organize cards by tag](#organize-cards-by-tag). The default MCP setup runs locally without Desktop or a model key. [Vector search](#optional-vector-search) is an optional extra for local STDIO clients. Your assistant receives the notes and images it requests.
+
+Looking for the standalone Mac app? Use [Desktop setup](MAC_SETUP.md) or the [Desktop installation prompt](DESKTOP_INSTALL.md#prompt-for-the-user-to-copy).
 
 **Local native collections allow edits by default.** The installer verifies access without changing your cards. Before any edit or undo, review the preview and approve that specific change. Keep approval prompts enabled for both apply tools. To disable collection writes, add `--read-only` to the install command.
 
@@ -14,7 +16,7 @@ Search your notes, check study progress, build decks and [organize cards by tag]
    cd anki-agent
    ```
 
-3. Run one command below from the folder containing `install_mcp.py`. Use Python 3.12+ or Python 3.9+ with [uv](https://docs.astral.sh/uv/), which can fetch Python 3.12. On Windows substitute `py -3` for `python3`. The first install needs internet access for dependencies.
+3. Run one command below from the folder containing `install_mcp.py`. In a terminal, setup previews [optional semantic search](#optional-vector-search) and offers three choices. Press Enter to skip. Noninteractive installs skip it unless you supply an option. Use Python 3.12+ or Python 3.9+ with [uv](https://docs.astral.sh/uv/), which can fetch Python 3.12. On Windows substitute `py -3` for `python3`. The first install needs internet access for dependencies.
 
 | Client | Command | Connection check |
 | --- | --- | --- |
@@ -25,14 +27,16 @@ Search your notes, check study progress, build decks and [organize cards by tag]
 
 For Antigravity, check **Manage MCP Servers → View raw config** if available. If the active file differs or you want a workspace-only setup, use `python3 install_mcp.py --antigravity-config "/absolute/path/to/mcp_config.json"` instead. For a workspace, select its `.agents/mcp_config.json`. Use `--codex` for ChatGPT Work only when it uses that same local Codex configuration.
 
-The installer creates `.venv-mcp`, installs `requirements-mcp.txt`, starts the server, checks tool discovery and indexes the chosen collection. Look for **Verified 30 tools** (24 with `--read-only`), then check the deck scope and note count. The client launches the server as needed. Keep the generated paths private.
+The installer creates `.venv-mcp`, installs `requirements-mcp.txt`, starts the server, checks tool discovery and indexes the chosen collection. Look for **Verified 30 tools** (24 with `--read-only`), then check the deck scope and note count. Semantic search adds one tool. The client launches the server as needed. Keep the generated paths private.
 
 ### Setup instructions for an assistant
 
 1. **Identify the client and check for an existing `ankiagent` entry.** Preserve its profile, deck, permissions and custom settings. Never replace the entire client configuration. Ask about ambiguous clients, profiles or deck choices. If this session lacks local terminal or configuration access, give the user the exact command for their client and state which step remains.
 2. **Use one complete checkout.** Reuse the installed folder or follow the clone or ZIP instructions above. Check for `install_mcp.py`, `run_mcp.py`, `requirements-mcp.txt` and `ankiagent/` together. Never download individual Python files, paste scripts from raw URLs, guess package names, bootstrap pip manually or install packages into Anki’s own environment. If a prerequisite is missing, report it and follow [troubleshooting](#troubleshooting).
-3. **Run the official installer once for the intended client.** Use the table above and [profile options](#choose-a-profile-or-deck). Preserve an explicit read-only preference. If a registration conflicts, inspect it before making changes. For manual configuration, use the exact generated executable and argument array, including spaces and empty strings. Never commit private paths to a shared repository.
-4. **Verify without editing.** Check the installer output, reconnect the client and call `collection_status`. Verify `source_available`, `deck_scope`, `notes`, `native_workspace` and `collection_writes`. Expect writes for a native local setup unless the user chose read-only. Report the scope, count and access level without card text or secrets. If a restart is pending, distinguish installer verification from a connected client. Never move, create or edit a card as a test.
+3. **Offer semantic search during setup.** Unless the user declined, run `python3 install_mcp.py --index preview` with the intended [profile, deck](#choose-a-profile-or-deck) and cache. This checks the local collection without registering a client or calling an embedding service. Explain the benefit with an example from [optional vector search](#optional-vector-search). Report whether the index can be reused or needs creating or updating, how many notes remain and the estimated OpenRouter cost. Offer local MiniLM, OpenRouter or skip. Honor an existing choice. Never treat a saved key or an existing cache as approval to spend credits or send text.
+4. **Run the chosen setup.** Use the command for the client above with the same scope and permissions. After approval, append `--index local --index-plan PLAN` for the download or `--index openrouter --index-plan PLAN` for paid embeddings and text queries. Replace `PLAN` with the matching `local.plan` or `openrouter.plan` value from the preview. If the selection or pending notes change, preview again and confirm the revised scope and cost. If no key is configured, ask the user to run `python3 install_mcp.py --save-openrouter-key` in their own terminal. Never ask for a key in chat. With no opt-in, use `--index skip`. Wait for the build and verification to finish. For a failed build, report the problem and offer a retry or standard search.
+5. **Preserve existing settings.** For an index-only update, omit client registration flags. For a new connection, use the exact generated executable and arguments, including spaces and empty strings. If a registration conflicts, inspect it before making changes. Preserve read-only preferences and never commit private paths.
+6. **Verify without editing.** Reconnect and call `collection_status`. Check `source_available`, `deck_scope`, `notes`, `native_workspace` and `collection_writes`. For semantic search also check `vector_search.provider`, `available`, `indexed`, `pending` and `text_queries`. Report counts and permissions without showing card text or secrets. Distinguish installer verification from a connected client if a restart is pending. Never test with paid queries or collection changes.
 
 ## Choose a profile or deck
 
@@ -63,6 +67,36 @@ and `DECK_NAME`, saved settings, and a project `.env`. Deck settings saved for
 a different collection are ignored. Import any `.apkg` into Anki first.
 Supported 19-field TSV exports allow text search but lack native note IDs,
 deck membership and card statistics.
+
+## Optional vector search
+
+A search for “heart attack” can find a note that says only “myocardial infarction.” This helps when your question uses different wording from the deck. Exact keywords, tags and question IDs work without a vector index. You can skip it and add it later.
+
+**Preview first.** Sync Anki, select the intended profile and run the following command. Use the same `--profile` or `--collection`, `--deck` and custom `--cache-dir` on every step if applicable.
+
+```sh
+python3 install_mcp.py --index preview
+```
+
+The preview prepares the normal local keyword cache and reports how many notes are ready and how many need embedding for each option. It also estimates the pending OpenRouter input tokens and cost in USD. It never downloads an embedding model, sends note text or changes your client registration. First-time setup can download the base MCP dependencies.
+
+| Option to add to your installer command | What happens |
+| --- | --- |
+| `--index local` | Downloads [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) if needed, plus the Python inference runtime in `.venv-mcp`. The weights are about 90 MB and the dependencies can be substantially larger. Your CPU embeds notes and queries locally with no API key or embedding fees. Long notes can be truncated at 256 word pieces. |
+| `--index openrouter --index-plan PLAN` | Uses `openai/text-embedding-3-small`. Plain note fronts and backs, including cloze answers, go to OpenRouter and its provider. Future text queries also use credits. Check the [cost estimate](PRICING.md#estimating-a-semantic-index) before you agree. |
+| `--index skip` (default) | Sets up standard search without an embedding model, API key or additional tool. |
+
+Interactive setup carries the selected plan forward automatically. For scripted OpenRouter setup, replace `PLAN` with the `openrouter.plan` value from the approved preview. Local builds also accept `--index-plan` with `local.plan`. Setup checks the profile, deck, cache, model and pending note text before embedding. If any of them changed, run a fresh preview.
+
+For example, to install the local option for Codex after reviewing the preview, run `python3 install_mcp.py --codex --index local --index-plan PLAN` with the local plan value. Keep any selected scope and access flags. Both options store vectors on this computer. Your assistant still receives the notes and images it requests.
+
+**OpenRouter key.** If needed, create a [key](https://openrouter.ai/settings/keys) and run `python3 install_mcp.py --save-openrouter-key` in your own terminal. Input is hidden. This saves an MCP-only plaintext file (`mcp/.env` under the app data folder, mode `0600` on macOS and Linux). It does not start indexing. MCP checks `OPENROUTER_API_KEY` first, then the MCP file, then a saved Desktop key. If using an environment variable, make sure your client passes it to the server. Never put the key in chat, command arguments or shared configuration.
+
+**Update after a sync.** Run the preview with the same selection. If the action is `reuse`, no notes need embedding. For `create` or `update`, rerun the installer with the chosen provider after approval. Omit the client flag for index-only updates. Completed batches are saved, so retries embed only pending notes. Changes to review history alone do not require re-embedding. MCP can reuse current rows from both a matching enabled Desktop index and an existing MCP index. An update with zero pending notes copies reusable rows locally at no embedding cost. If it needs updates, setup copies current vectors into a separate MCP cache and embeds only missing or edited notes. Desktop stays unchanged.
+
+**Existing connections.** Compare the generated command with your existing entry. To enable or change providers, preserve other arguments and use exactly one of `--local-semantic-search` (MiniLM) or `--semantic-search` (OpenRouter) in the `run_mcp.py` arguments. Remove both to disable the tool. Reconnect and check `collection_status.vector_search`. A standard snapshot refresh excludes stale vectors. Only setup builds or updates an index on your behalf. Study chats never offer setup, download models or trigger a deck build.
+
+**Using search.** On local STDIO connections, `search_similar_notes(guid="…")` uses an indexed seed locally, excludes the seed and requires no key. `search_similar_notes(query="loss of reflexes", deck="Neuro")` uses the selected provider. Results combine keyword and vector ranks by default. Set `hybrid=false` for only vector matches. For exact tags, IDs and phrases, use `search_notes`.
 
 ## Organize cards by tag
 
@@ -168,7 +202,7 @@ force a fresh index. When using a custom `--cache-dir`, give each profile and
 deck scope a separate directory. Indexes contain private study data. The
 default installer puts them under the Anki Agent data directory in `mcp-cache`.
 
-For clients that require local HTTP, replace any `--enable-edits` with `--read-only` in the generated command and add
+For clients that require local HTTP, remove `--semantic-search` or `--local-semantic-search` if present, replace any `--enable-edits` with `--read-only` in the generated command and add
 `--transport streamable-http --port 8766` and keep that process running. Use
 `http://127.0.0.1:8766/mcp`. The server binds only to loopback, checks Host and
 Origin, and has no remote authentication. Do not publish or tunnel it.
@@ -202,6 +236,7 @@ Origin, and has no remote authentication. Do not publish or tunnel it.
 | `question_block_stats` | Same IDs and parent tag. Counts distinct notes, cards, new, mature and suspended cards for each ID and the full block. |
 | `study_gaps` | Give a parent `tag_prefix` to rank child topics by mature-card share. Default minimum is 5 cards. Topics can overlap. |
 | `find_leech_cards` | Finds individual cards with at least 8 recorded lapses by default. Adjust `min_lapses` as needed. Independent of Anki’s leech tag. |
+| `search_similar_notes` | [Optional](#optional-vector-search). Related notes from a seed GUID or a text query embedded locally or through OpenRouter. |
 | `search_notes` | Up to 8 independent short queries. Searches front, back, supplementary fields, and tags; supports deck-subtree and exact-tag filters. |
 | `browse_tags` | Find actual full tag paths by `contains`, or immediate child branches by `prefix` (empty string for roots). Use `id_branches=true` for numeric tag parents and the number of numeric tags under each. Optional deck filter. |
 | `get_notes` | Full text and named fields for up to 20 note GUIDs, full tags, and image filenames. `include_html=true` retains original cloze numbers. |
@@ -259,10 +294,12 @@ preserve question-to-note links, and deduplicate the final study set. A question
 ID alone cannot reveal question text. No matching tag means **unresolved**, not
 that the collection lacks the concept. Tags may be incomplete or outdated.
 
-Semantic embeddings are not enabled in this first version. The assistant can
-iterate through keywords, synonyms, and tag discovery. Images are inspected on
-demand; their contents do not appear in text search. The selected assistant
-receives the note text/images returned by its tool calls.
+Standard MCP search uses keywords and tags. The assistant can try synonyms and
+browse tags. [Lecture objective matching](MCP_WORKFLOWS.md#lecture-coverage-and-remediation)
+can use separately supplied local vectors. [Desktop semantic search](MAC_SETUP.md#semantic-search)
+can supply a matching index to the [optional vector tool](#optional-vector-search).
+The assistant can inspect images on demand and receives the note text and images
+returned by its tool calls. Image contents are outside text search.
 
 ## Verify changes
 

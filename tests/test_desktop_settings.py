@@ -20,6 +20,23 @@ with patch.dict("sys.modules", {"pynput": SimpleNamespace(
 
 
 class DesktopSettingsTests(unittest.TestCase):
+    def test_only_explicit_install_and_finder_actions_write_the_addon_package(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(launcher.subprocess, "run") as run:
+            root = Path(directory)
+            manager = SimpleNamespace(store=SimpleNamespace(root=root))
+            api = launcher.Api()
+            package = root / "AnkiAgentAmbient.ankiaddon"
+            with patch.object(launcher, "manager", manager):
+                api.open_anki()
+                run.assert_called_once_with(["/usr/bin/open", "-a", "Anki"], check=True, timeout=10)
+                self.assertFalse(package.exists())
+                api.open_ambient_addon()
+                run.assert_called_with(["/usr/bin/open", "-a", "Anki", str(package)], check=True, timeout=10)
+                self.assertTrue(package.is_file())
+                api.reveal_ambient_addon()
+                run.assert_called_with(["/usr/bin/open", "-R", str(package)], check=True, timeout=10)
+                self.assertEqual(list(root.iterdir()), [package])
+
     def test_hide_and_hotkey_use_the_chat_history_preference(self):
         for hide in (launcher.Api().hide, launcher.toggle):
             with self.subTest(hide=hide), patch.object(launcher, "visible", True), patch.object(launcher, "window", Mock()) as window:
@@ -39,12 +56,6 @@ class DesktopSettingsTests(unittest.TestCase):
         with patch.object(launcher, "window", Mock()) as window:
             action.function()
         window.evaluate_js.assert_called_once_with("document.getElementById('model-select')?.focus();")
-
-    def test_invalid_selection_never_reaches_the_window(self):
-        with patch.object(launcher, "window", Mock()) as window:
-            with self.assertRaises(ValueError):
-                launcher.select_model("invalid")
-            window.evaluate_js.assert_not_called()
 
     def test_tutor_settings_menu_opens_the_shared_editor(self):
         settings, = launcher.settings_menu()

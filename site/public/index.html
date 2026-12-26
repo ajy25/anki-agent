@@ -6,7 +6,7 @@
   <meta name="description" content="Connect your Anki collection to your own AI assistant with Anki Agent MCP, or search and study in Anki Agent Desktop for Mac. Install either product independently.">
   <title>Anki Agent — MCP server and Mac desktop app</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.6.1">
+  <link rel="stylesheet" href="style.css?v=1.7.0">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -29,7 +29,7 @@
         </div>
         <h2 id="server-title">Anki Agent MCP</h2>
         <p>Ask ChatGPT Work or Claude Code to find cards, check review progress or build a deck from your lecture notes.</p>
-        <p class="requires">Your assistant must support local MCP servers. No Anki Agent Desktop or extra API key needed.</p>
+        <p class="requires">Your assistant must support local MCP servers. The default setup works without Desktop or an extra API key.</p>
         <div class="actions">
           <a class="primary" href="#mcp">Set up MCP <span aria-hidden="true">↓</span></a>
           <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Examples</a>
@@ -43,12 +43,12 @@
         </div>
         <h2 id="desktop-title">Anki Agent Desktop</h2>
         <p>Browse cards by keyword, tag or question ID. Ask Tutor a question and click a citation to see the card behind the answer.</p>
-        <p class="requires">Requires an Apple silicon Mac and a Groq or OpenRouter API key. Works without MCP.</p>
+        <p class="requires">Requires an Apple silicon Mac and an OpenRouter API key. Works without MCP.</p>
         <div class="actions">
           <a class="primary" href="__DOWNLOAD_URL__">__DOWNLOAD_LABEL__</a>
-          <a href="#demo">Watch demo</a>
+          <a href="#desktop-agent">Install with an assistant</a>
         </div>
-        <p class="meta">__DOWNLOAD_STATUS__ · <a href="#setup">Mac setup</a></p>
+        <p class="meta">__DOWNLOAD_STATUS__ · <a href="#setup">Mac setup</a> · <a href="#demo">Watch demo</a></p>
       </section>
     </div>
 
@@ -58,15 +58,17 @@
         <h2 id="mcp-title">Install with an assistant</h2>
         <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync Anki on this computer, then give <a href="https://github.com/ajy25/anki-agent">this GitHub link</a> and the setup prompt to ChatGPT Work, Claude Code, Antigravity or another assistant with local terminal and MCP access.</p>
         <p>Reconnect after setup and ask <strong>“How many mature cards do I have, excluding suspended cards?”</strong></p>
+        <p>Optional <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#optional-vector-search">MCP vector search</a> finds related concepts even when the wording differs. During setup, choose a local model download, OpenRouter or skip.</p>
         <p class="links"><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#quick-start">Manual setup</a> · <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md#upgrade-without-replacing-your-settings">Upgrade MCP</a></p>
       </div>
       <div class="prompt">
         <blockquote id="install-prompt">Install Anki Agent MCP from https://github.com/ajy25/anki-agent
 Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
 Run install_mcp.py for this client with guarded writes enabled. Ask if the profile or deck is unclear.
+During setup, preview optional semantic search. Explain why it helps and let me choose a local download, OpenRouter or skip before indexing.
 Leave my cards unchanged. Verify collection_status and report the scope, note count and write access without showing card text.</blockquote>
-        <div id="copy-tools" hidden>
-          <button type="button">Copy setup prompt</button>
+        <div class="copy-tools" hidden>
+          <button type="button">Copy MCP prompt</button>
           <span role="status"></span>
         </div>
       </div>
@@ -82,6 +84,28 @@ Leave my cards unchanged. Verify collection_status and report the scope, note co
           <li>__SETUP_SUMMARY__</li>
           <li>Click <strong>Save &amp; open deck</strong>.</li>
         </ol>
+        <p>Search and Tutor work without an add-on or a semantic index. __DESKTOP_OPTIONS__</p>
+        <ul>
+          <li><strong>Tutor</strong> searches the deck on every turn. Choose reasoning effort beside the model picker. Free Router uses automatic effort.</li>
+          <li><strong>Semantic search</strong> finds related concepts. Check the estimated cost before clicking <strong>Build index</strong>.</li>
+          <li><strong>Ambient Tutor</strong> searches your deck when a question appears and reveals the explanation when you flip. Set up the optional add-on in <strong>Tutor → Ambient</strong>. Undo can reuse the last three explanations without another model request.</li>
+        </ul>
+        <p>Ambient aims for about 150 words, with pharmacology or pathology when relevant. <strong>Tell them apart</strong> can compare several similar concepts. Each gets a distinguishing clue and a citation you can open. The last line shows the reviewed card’s yield tag. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#customize-tutor-and-track-usage">Customize Tutor</a>.</p>
+        <details id="desktop-agent">
+          <summary>Install Desktop with an assistant</summary>
+          <p>Sync Anki, then paste this into an assistant with access to your Mac. The <a href="https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md">installation guide</a> covers first installs and upgrades. You can also <a href="https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md#2-install-from-terminal">install from Terminal</a> and choose the destination folder.</p>
+          <div class="prompt">
+            <blockquote id="desktop-install-prompt">Install Anki Agent Desktop on my Mac using https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md
+Ask where to install it, then run install_desktop.py with --destination for that folder.
+Verify the download and preserve my settings, cards and MCP configuration.
+Let me enter my OpenRouter key in Setup. Ask before adding Ambient Tutor or enabling semantic search.
+Check the installed version and local deck access without paid requests or showing card text.</blockquote>
+            <div class="copy-tools" hidden>
+              <button type="button">Copy Desktop prompt</button>
+              <span role="status"></span>
+            </div>
+          </div>
+        </details>
         <p class="links"><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md">First open and troubleshooting</a> · <a href="#pricing">Pricing</a></p>
       </div>
       <figure id="demo">
@@ -98,40 +122,46 @@ Leave my cards unchanged. Verify collection_status and report the scope, note co
       <h2 id="questions-title">Common questions</h2>
       <details>
         <summary>What can my assistant or AI provider see?</summary>
-        <p><strong>MCP</strong> shares the notes and images your assistant requests, even in read-only mode. Ask for counts when you don’t need card text.</p>
-        <p><strong>Desktop</strong> runs keyword and question ID searches locally. Tutor and AI search can send your question, conversation and relevant card text to the selected provider.</p>
+        <p><strong>MCP</strong> shares the notes and images your assistant requests, even in read-only mode. Ask for counts when you don’t need card text. Local indexing keeps embeddings on your computer. The OpenRouter option sends note fronts, backs and text queries to the embedding provider.</p>
+        <p><strong>Desktop</strong> runs keyword-only and question ID searches locally. Tutor and AI search can send questions and card text to OpenRouter. Optional semantic search in 1.7.0 sends note fronts, backs and search queries for embedding. Review your estimate before building the local index.</p>
       </details>
       <details>
         <summary>Can either product change my cards?</summary>
         <p><strong>MCP</strong> enables edits by default for local Anki collections. Review each preview before approving it. Quit Anki before applying changes. For read-only access, ask your assistant to use <code>--read-only</code>. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Review editing permissions</a>.</p>
-        <p><strong>Desktop</strong> keeps Search and Tutor read-only. In version 1.6.1 and later, finish syncing and quit Anki before moving cards or undoing a move. Desktop makes a backup first.</p>
+        <p><strong>Desktop</strong> keeps Search and Tutor read-only. Finish syncing and quit Anki before moving cards or undoing a move. Desktop makes a backup first.</p>
+      </details>
+      <details id="startup">
+        <summary>When does Desktop rebuild my deck index?</summary>
+        <p>Desktop builds the local search index the first time you open a deck. After ordinary reviews, it reuses that index and updates the changed card records. After an edit or sync, reopen Desktop or choose <strong>Search → Refresh deck</strong>. Changes to note text, tags or deck membership can trigger a full rebuild.</p>
+        <p>If you enable semantic search, the app reuses existing vectors for unchanged note text. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#semantic-search">See how index updates work</a>.</p>
       </details>
       <details id="updates">
         <summary>How do I search and move cards in Desktop?</summary>
-        <p><strong>Search filters and deck refresh (1.5.0+)</strong> · __FEATURE_STATUS__ Filter by card state, select notes across pages and refresh after syncing.</p>
+        <p><strong>Search filters and deck refresh</strong> · __FEATURE_STATUS__ Filter by card state, select notes across pages and refresh after syncing.</p>
         <p>Choose <strong>Question IDs</strong> to search for up to 100 numbers under a tag branch. For <code>Practice::SetA::123</code>, select <code>Practice::SetA</code> and enter <code>123</code>. Paste the result of <strong>Copy full block</strong> into Anki’s Browse window.</p>
         <p><strong>AI assist</strong> turns a description into a keyword and tag search. <strong>Deep search</strong> also checks short excerpts for relevance. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/SEARCH.md">Read the search guide</a>.</p>
-        <p>From 1.5.1, AI searches respect sidebar tags. Choosing a destination shows a move summary automatically. Review the list and confirm with <strong>Move cards</strong> at the top.</p>
+        <p>AI searches respect sidebar tags and can include semantic matches when enabled. Choosing a destination shows a move summary automatically. Review the list and confirm with <strong>Move cards</strong> at the top.</p>
       </details>
       <details id="pricing">
         <summary>What does it cost? Desktop models and pricing</summary>
-        <p>Both products are free. MCP uses your existing assistant, whose own fees may apply. For Desktop, check your <a href="https://console.groq.com/">Groq</a> or <a href="https://openrouter.ai/">OpenRouter</a> rates before adding credit.</p>
-        <p>At the prices below, 10,000 input tokens and 1,000 output tokens cost about 0.15¢ with Luna or 0.21¢ with GPT-OSS 120B.</p>
+        <p>Both products are free. MCP uses your existing assistant, whose own fees may apply. Local MCP embeddings have no API fee. OpenRouter indexing and text queries use credits. For Desktop, check your <a href="https://openrouter.ai/">OpenRouter</a> rates before adding credit.</p>
+        <p>One standard <strong>GPT-6 Luna</strong> request with 10,000 uncached input tokens and 1,000 billed output tokens costs about <strong>$0.0015</strong>. At that size, 100 requests cost $0.15. One card can involve several requests.</p>
         <div class="price-table" role="region" aria-label="Model pricing comparison" tabindex="0">
           <table>
-            <caption>USD per 1 million tokens · checked November 13, 2026</caption>
-            <thead><tr><th scope="col">Model</th><th scope="col">Service</th><th scope="col">Input</th><th scope="col">Output</th></tr></thead>
+            <caption>USD per 1 million tokens · checked December 26, 2026</caption>
+            <thead><tr><th scope="col">Model</th><th scope="col">Input</th><th scope="col">Cache read</th><th scope="col">Output</th></tr></thead>
             <tbody>
-              <tr><th scope="row"><a href="https://openrouter.ai/openai/gpt-6-luna">GPT-6 Luna</a><span class="recommended">Recommended</span></th><td>OpenRouter</td><td>$0.10</td><td>$0.50</td></tr>
-              <tr><th scope="row"><a href="https://console.groq.com/docs/model/openai/gpt-oss-120b">GPT-OSS 120B</a><span class="recommended">Recommended</span></th><td>Groq</td><td>$0.15</td><td>$0.60</td></tr>
-              <tr><th scope="row"><a href="https://console.groq.com/docs/model/qwen/qwen3.8-27b">Qwen 3.8 27B</a></th><td>Groq</td><td>$0.80</td><td>$4.00</td></tr>
-              <tr><th scope="row"><a href="https://openrouter.ai/google/gemini-3.8-flash">Gemini 3.8 Flash</a></th><td>OpenRouter</td><td>$1.50</td><td>$7.50</td></tr>
-              <tr><th scope="row"><a href="https://openrouter.ai/google/gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</a></th><td>OpenRouter</td><td>$0.30</td><td>$2.50</td></tr>
+              <tr><th scope="row"><a href="https://openrouter.ai/openai/gpt-6-luna">GPT-6 Luna</a><span class="recommended">Recommended</span></th><td>$0.10</td><td>$0.01</td><td>$0.50</td></tr>
+              <tr><th scope="row"><a href="https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214">DeepSeek V4.1 Flash 1214</a></th><td>$0.02</td><td>$0.018</td><td>$0.10</td></tr>
+              <tr><th scope="row"><a href="https://openrouter.ai/tencent/hy4.1-flash">Tencent Hy4.1 Flash</a></th><td>$0.035</td><td>$0.0015</td><td>$0.1405</td></tr>
+              <tr><th scope="row"><a href="https://openrouter.ai/openrouter/free">OpenRouter Free Router</a></th><td>$0</td><td>$0</td><td>$0</td></tr>
+              <tr><th scope="row"><a href="https://openrouter.ai/openai/text-embedding-3-small">Text Embedding 3 Small</a></th><td>$0.02</td><td>—</td><td>—</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="pricing-note">Standard list prices for uncached text. Follow each model link for current rates.</p>
-        <p class="pricing-note">Actual costs vary. One question can involve several calls. Longer chats, retries and Deep search use more tokens. Output includes billable reasoning. Routing, long-context rates, and fees can affect costs. Keyword search has no AI cost.</p>
+        <p class="pricing-note"><a href="https://openrouter.ai/docs/guides/routing/routers/free-router">Free Router</a> selects a free chat model per request. Rate limits apply. Optional semantic indexing and query embeddings still use credits.</p>
+        <p class="pricing-note">Prices use Luna’s standard rate and OpenRouter’s listed Flash rates. Actual routes can cost more. Standard Luna cache writes cost $0.125 per million tokens. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/PRICING.md">Compare service tiers, long prompts and indexing costs</a>.</p>
+        <p class="pricing-note">Desktop 1.7.0 tracks cost and tokens separately for each chat and Ambient session. Longer chats, retries, billable reasoning and Deep search can add to the cost. Ambient can use credits even if you skip a card. Keyword-only searches and question ID lookups stay local.</p>
       </details>
     </section>
   </main>
@@ -142,13 +172,14 @@ Leave my cards unchanged. Verify collection_status and report the scope, note co
     <a href="https://github.com/ajy25/anki-agent/blob/main/LICENSE">MIT license</a>
   </footer>
   <script>
-    const tools = document.getElementById('copy-tools')
-    if (navigator.clipboard?.writeText) {
+    for (const prompt of document.querySelectorAll('.prompt')) {
+      if (!navigator.clipboard?.writeText) continue
+      const tools = prompt.querySelector('.copy-tools')
       tools.hidden = false
       tools.querySelector('button').addEventListener('click', async () => {
         const status = tools.querySelector('[role="status"]')
         try {
-          await navigator.clipboard.writeText(document.getElementById('install-prompt').textContent)
+          await navigator.clipboard.writeText(prompt.querySelector('blockquote').textContent)
           status.textContent = 'Copied. Paste it into your chat.'
         } catch {
           status.textContent = 'Select and copy the message above.'

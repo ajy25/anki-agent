@@ -1,10 +1,4 @@
-"""Chat clients for Groq, OpenRouter, or OpenAI.
-
-LLM_PROVIDER defaults to groq. LLM_MODEL overrides the provider's default;
-each provider reads its own API key. reasoning_kwargs and request_kwargs
-adapt the shared tool loop to supported provider/model options.
-"""
-
+"""Chat and model selection use one OpenRouter account."""
 from __future__ import annotations
 
 import os
@@ -12,174 +6,104 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-
-_REASONING_HINTS = ("gpt-oss", "o1-", "o1", "o3", "o4-", "gpt-5")
-
-_DEFAULT_MODELS = {
-    "groq": "openai/gpt-oss-120b",
-    "openai": "gpt-4o-mini",
-    "openrouter": "openai/gpt-6-luna",
-}
-
-GROQ_MODELS = {
-    "openai/gpt-oss-120b": "GPT-OSS 120B",
-    "qwen/qwen3.8-27b": "Qwen 3.8 27B",
-}
-
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-# Tool-capable catalog entries checked 2026-11-13. Prices live in README.md.
+# OpenRouter catalog checked 2026-12-26. Fallback prices live in tutor_usage.py.
+LUNA = "openai/gpt-6-luna"
+DEEPSEEK = "deepseek/deepseek-v4.1-flash-1214"
+HY = "tencent/hy4.1-flash"
+FREE_ROUTER = "openrouter/free"
 OPENROUTER_MODELS = {
-    "openai/gpt-6-luna": "GPT-6 Luna",
-    "google/gemini-3.8-flash": "Gemini 3.8 Flash",
-    "google/gemini-3.5-flash-lite": "Gemini 3.5 Flash Lite",
+    LUNA: "GPT-6 Luna",
+    DEEPSEEK: "DeepSeek V4.1 Flash 1214",
+    HY: "Hy4.1 Flash",
+    FREE_ROUTER: "OpenRouter Free Router",
 }
+EFFORTS = {
+    LUNA: ("none", "low", "medium", "high", "xhigh", "max"),
+    DEEPSEEK: ("none", "low", "high", "max"),
+    HY: ("none", "high"),
+    FREE_ROUTER: ("auto",),
+}
+
+
+def effort_levels(model: str) -> tuple[str, ...]:
+    return EFFORTS.get(model, ("low", "medium", "high"))
+
+
+def get_effort(model: str, selected: str | None = None) -> str:
+    levels = effort_levels(model)
+    if selected is not None:
+        if selected not in levels:
+            raise ValueError("Unsupported reasoning effort for this model.")
+        return selected
+    default = os.getenv("LLM_REASONING_EFFORT", "").strip()
+    return default if default in levels else ("low" if "low" in levels else levels[0])
+
 
 _OPENROUTER_CLIENT = None
-_GROQ_CLIENT = None
-_OPENAI_CLIENT = None
-_GROQ_ASYNC_CLIENT = None
-
-
-def get_provider(model: str | None = None) -> str:
-    p = (os.environ.get("LLM_PROVIDER") or "groq").strip().lower()
-    if p not in _DEFAULT_MODELS:
-        raise RuntimeError(
-            f"Unsupported LLM_PROVIDER {p!r}; expected one of "
-            f"{sorted(_DEFAULT_MODELS)}"
-        )
-    if model:
-        for provider in enabled_providers():
-            if model in {"groq": GROQ_MODELS, "openrouter": OPENROUTER_MODELS}.get(provider, {}):
-                return provider
-    return p
-
-
-def enabled_providers() -> list[str]:
-    """Desktop explicitly enables providers with saved keys; source uses env keys."""
-    configured = os.environ.get("ANKIAGENT_PROVIDERS")
-    if configured is not None:
-        return [p for p in configured.split(",") if p in _DEFAULT_MODELS]
-    primary = get_provider()
-    return list(dict.fromkeys([primary] + [p for p, key in (
-        ("groq", "GROQ_API_KEY"), ("openrouter", "OPENROUTER_API_KEY")) if os.environ.get(key)]))
 
 
 def get_model(selected: str | None = None) -> str:
     if selected is not None:
         if not isinstance(selected, str) or selected not in available_models():
-            raise ValueError("Unsupported model; choose a model from the model picker.")
+            raise ValueError("Unsupported model. Choose a model from the model picker.")
         return selected
-    explicit = (os.environ.get("LLM_MODEL") or "").strip()
-    if explicit:
-        return explicit
-    return _DEFAULT_MODELS[get_provider()]
+    # Ignore stale model IDs from an old provider configuration.
+    if "ANKIAGENT_PROVIDERS" not in os.environ and os.getenv("LLM_PROVIDER", "openrouter").lower() == "openrouter":
+        configured = os.getenv("LLM_MODEL", "").strip()
+        if configured and not configured.lower().startswith("google/gemini"):
+            return configured
+    return LUNA
 
 
 def available_models() -> dict[str, str]:
-    """Combine connected providers, preserving a source-configured custom model."""
-    models = {}
-    catalogs = {"groq": GROQ_MODELS, "openrouter": OPENROUTER_MODELS}
-    for provider in enabled_providers():
-        models.update(catalogs.get(provider, {}))
-    # Custom model IDs remain a source-only option.
-    if "ANKIAGENT_PROVIDERS" not in os.environ:
-        default = get_model()
-        models.setdefault(default, default)
+    models = OPENROUTER_MODELS.copy()
+    default = get_model()
+    models.setdefault(default, default)
     return models
 
 
 def model_groups() -> dict[str, dict[str, str]]:
-    groups = {}
-    labels = {"groq": "Groq", "openrouter": "OpenRouter", "openai": "OpenAI"}
-    for model, label in available_models().items():
-        groups.setdefault(labels[get_provider(model)], {})[model] = label
-    return groups
+    return {"OpenRouter": available_models()}
 
 
 def get_client(model: str | None = None):
-    """Route the selected model to its provider without changing global settings."""
-    global _GROQ_CLIENT, _OPENAI_CLIENT, _OPENROUTER_CLIENT
-    provider = get_provider(model)
-    if provider == "groq":
-        if _GROQ_CLIENT is None:
-            from groq import Groq
-            key = os.environ.get("GROQ_API_KEY")
-            if not key:
-                raise RuntimeError("GROQ_API_KEY is not set")
-            # No SDK-level retries: they sleep silently on 429s. llm._create
-            # retries visibly and fails fast on long or daily limits.
-            _GROQ_CLIENT = Groq(api_key=key, max_retries=0)
-        return _GROQ_CLIENT
-    if provider == "openrouter":
-        if _OPENROUTER_CLIENT is None:
-            from openai import OpenAI
-            key = os.environ.get("OPENROUTER_API_KEY")
-            if not key:
-                raise RuntimeError("OPENROUTER_API_KEY is not set")
-            _OPENROUTER_CLIENT = OpenAI(api_key=key, base_url=OPENROUTER_BASE_URL,
-                                        max_retries=0)
-        return _OPENROUTER_CLIENT
-    # openai
-    if _OPENAI_CLIENT is None:
-        try:
-            from openai import OpenAI
-        except ImportError as e:
-            raise RuntimeError(
-                "openai package not installed; add `openai` to requirements.txt"
-            ) from e
-        key = os.environ.get("OPENAI_API_KEY")
+    global _OPENROUTER_CLIENT
+    if _OPENROUTER_CLIENT is None:
+        from openai import OpenAI
+        key = os.environ.get("OPENROUTER_API_KEY")
         if not key:
-            raise RuntimeError("OPENAI_API_KEY is not set")
-        _OPENAI_CLIENT = OpenAI(api_key=key, max_retries=0)
-    return _OPENAI_CLIENT
+            raise RuntimeError("Set your OpenRouter API key in Setup.")
+        _OPENROUTER_CLIENT = OpenAI(api_key=key, base_url=OPENROUTER_BASE_URL, max_retries=0)
+    return _OPENROUTER_CLIENT
 
 
-def supports_reasoning_effort(model: str | None = None) -> bool:
-    m = (model or get_model()).lower()
-    return m == "qwen/qwen3.8-27b" or any(h in m for h in _REASONING_HINTS)
-
-
-def reasoning_kwargs(model: str | None = None) -> dict:
-    """Returns {'reasoning_effort': '...'} if the model accepts it, else {}."""
-    if get_provider(model) == "openrouter":
-        return {"extra_body": {"reasoning": {
-            "effort": (os.environ.get("LLM_REASONING_EFFORT") or "low").strip() or "low",
-        }}}
-    if not supports_reasoning_effort(model):
+def reasoning_kwargs(model: str | None = None, effort: str | None = None) -> dict:
+    level = get_effort(model or get_model(), effort)
+    # Free Router can choose a different model on each call. Auto is a UI
+    # setting only, so let the chosen model use its own reasoning defaults.
+    if level == "auto":
         return {}
-    val = (os.environ.get("LLM_REASONING_EFFORT") or "low").strip() or "low"
-    return {"reasoning_effort": val}
-
-
-def reasoning_output_kwargs(model: str) -> dict:
-    """Ask supported Groq models to return reasoning separately from answers."""
-    if get_provider(model) != "groq":
-        return {}
-    if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
-        return {"include_reasoning": True}
-    if model == "qwen/qwen3.8-27b":
-        return {"reasoning_format": "parsed"}
-    return {}
-
-
-# Module-level constants for places that import a `MODEL` name (preserves the
-# old llm.MODEL surface).
-PROVIDER = get_provider()
-MODEL = get_model()
+    return {"extra_body": {"reasoning": {"effort": level}}}
 
 
 def reset_clients() -> None:
-    global _GROQ_CLIENT, _GROQ_ASYNC_CLIENT, _OPENAI_CLIENT, _OPENROUTER_CLIENT
-    _GROQ_CLIENT = _GROQ_ASYNC_CLIENT = _OPENAI_CLIENT = _OPENROUTER_CLIENT = None
+    global _OPENROUTER_CLIENT
+    _OPENROUTER_CLIENT = None
 
 
 def request_kwargs(kwargs: dict) -> dict:
     """Translate shared request options into OpenRouter's supported schema."""
-    if get_provider(kwargs.get("model")) != "openrouter":
-        return kwargs
     out = dict(kwargs)
     if "max_completion_tokens" in out:
         out["max_tokens"] = out.pop("max_completion_tokens")
-    if out.get("model") == "openai/gpt-6-luna":
+    # Reasoning and the visible response share the provider's completion budget.
+    level = out.get("extra_body", {}).get("reasoning", {}).get("effort")
+    budget = {"medium": 3072, "high": 6144, "xhigh": 8192, "max": 12288}.get(level)
+    if budget and "max_tokens" in out:
+        out["max_tokens"] = max(budget, out["max_tokens"])
+        if "timeout" in out:
+            out["timeout"] = max(90, out["timeout"])
+    if out.get("model") in (LUNA, DEEPSEEK, FREE_ROUTER):
         out.pop("temperature", None)
     return out

@@ -26,14 +26,14 @@ def client(create):
 
 class SearchThinkingTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {"LLM_PROVIDER": "groq", "LLM_MODEL": "openai/gpt-oss-120b"})
+        env = patch.dict(os.environ, {"LLM_PROVIDER": "openrouter", "LLM_MODEL": "openai/gpt-6-luna"})
         env.start()
         self.addCleanup(env.stop)
 
     def test_assist_captures_reasoning_and_searches_without_replaying_thoughts(self):
         tools = [NS(id="tags", function=NS(name="find_tags", arguments='{"substring":"GI"}')),
             NS(id="probe", function=NS(name="search_deck", arguments='{"query":"ulcer"}'))]
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 outputs = iter([response(reasoning="Discover tags and probe the topic.", tools=tools),
                     response('{"keywords":"ulcer","explanation":"Match ulcer cards."}', "Use the verified topic.")])

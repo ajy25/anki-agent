@@ -1,6 +1,7 @@
 """Check public download selection and project-site paths before deployment."""
 import importlib.util
 import re
+import runpy
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,6 +31,16 @@ class SiteBuildTests(unittest.TestCase):
         newer["assets"] = []
         self.assertEqual(site.select_download([newer, older])["version"], "1.3.1")
 
+    def test_numeric_version_and_non_preview_preference(self):
+        preview = release("1.10.0", "2026-11-06T12:00:00Z")
+        final = {k: v.replace("-preview", "") for k, v in preview["assets"][0].items()}
+        preview["assets"].append(final)
+        releases = [release("1.9.0"), preview]
+        self.assertEqual(site.select_download(releases)["url"], final["browser_download_url"])
+        with tempfile.TemporaryDirectory() as temporary:
+            site.build(Path(temporary), releases)
+            self.assertNotIn("Mac preview", (Path(temporary) / "index.html").read_text())
+
     def test_foreign_or_mismatched_download_urls_are_rejected(self):
         for url in ("javascript:alert(1)", "https://other.example/app.dmg",
                     "https://github.com/other/repo/releases/download/v1/app.dmg",
@@ -51,17 +62,17 @@ class SiteBuildTests(unittest.TestCase):
 
     def test_new_features_do_not_mislabel_the_existing_download(self):
         for releases, upcoming in (([release()], True), ([release("1.4.0", draft=True), release()], True),
-                                    ([release("1.4.0")], True), ([release("1.5.0")], False)):
+                                    ([release("1.4.0")], True), ([release("1.5.0")], False), ([release("1.7.0")], False)):
             with self.subTest(upcoming=upcoming), tempfile.TemporaryDirectory() as temporary:
                 site.build(Path(temporary), releases)
                 page = (Path(temporary) / "index.html").read_text()
-                self.assertEqual("Coming in the next release." in page, upcoming)
+                self.assertEqual("Requires Desktop 1.5.0 or later." in page, upcoming)
                 self.assertEqual("Available in the current download." in page, not upcoming)
                 self.assertIn("Version " + site.select_download(releases)["version"], page)
                 if upcoming:
                     self.assertNotIn("/releases/download/v1.5.0/", page)
                 else:
-                    self.assertIn("Add a Groq key, an OpenRouter key, or both", page)
+                    self.assertIn("Add your OpenRouter key", page)
 
     def test_draft_and_incomplete_assets_keep_previous_download(self):
         old = release("1.4.0")
@@ -101,6 +112,56 @@ class SiteBuildTests(unittest.TestCase):
             self.assertIn(instruction, prompt)
         self.assertIn("docs/MCP.md", prompt)
         self.assertIn(f"```text\n{prompt}\n```", readme)
+
+    def test_desktop_prompt_matches_the_user_and_agent_guides(self):
+        page = (site.ROOT / "site/public/index.html").read_text()
+        prompt = re.search(r'<blockquote id="desktop-install-prompt">(.*?)</blockquote>', page, re.S)[1]
+        self.assertIn('href="#desktop-agent"', page)
+        for instruction in ("Desktop", "docs/DESKTOP_INSTALL.md", "install_desktop.py", "--destination",
+                            "Ask where to install", "Verify the download",
+                            "OpenRouter key in Setup", "Ambient Tutor", "semantic search",
+                            "without paid requests"):
+            self.assertIn(instruction, prompt)
+        self.assertNotIn("install_mcp.py", prompt)
+        for path in ("README.md", "docs/DESKTOP_INSTALL.md"):
+            self.assertIn(f"```text\n{prompt}\n```", (site.ROOT / path).read_text())
+        self.assertIn("docs/DESKTOP_INSTALL.md", (site.ROOT / "AGENTS.md").read_text())
+
+    def test_optional_features_follow_the_published_download(self):
+        for releases, available in (([], False), ([release("1.6.1"), release("1.7.0", draft=True)], False),
+                                    ([release("1.7.0", prerelease=True)], True), ([release("1.10.0")], True)):
+            with self.subTest(releases=releases), tempfile.TemporaryDirectory() as temporary:
+                site.build(Path(temporary), releases)
+                page = (Path(temporary) / "index.html").read_text()
+                self.assertEqual("This download includes the features" in page, available)
+                self.assertEqual("These options require Desktop 1.7.0" in page, not available)
+
+    def test_published_setup_matches_the_review_and_startup_guides(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            site.build(Path(temporary), [release("1.7.0", prerelease=True)])
+            page = (Path(temporary) / "index.html").read_text()
+            self.assertIn('id="startup"', page)
+            for text in (page, (site.ROOT / "README.md").read_text(),
+                         (site.ROOT / "docs/MAC_SETUP.md").read_text()):
+                self.assertIn("Tell them apart", text)
+                self.assertIn("several", text)
+                self.assertIn("Refresh deck", text)
+                self.assertIn("150 words", text)
+
+    def test_standard_prices_match_desktop_and_pricing_guide(self):
+        page = (site.ROOT / "site/public/index.html").read_text()
+        guide = (site.ROOT / "docs/PRICING.md").read_text()
+        # This module uses only the standard library. Site CI has no app dependencies.
+        rates = runpy.run_path(str(site.ROOT / "ankiagent/tutor_usage.py"))["RATES"]
+        for model, (base, output, cached) in rates.items():
+            with self.subTest(model=model):
+                url = "https://openrouter.ai/" + model
+                row = next(line for line in page.splitlines() if url in line)
+                prices = [float(v) for v in re.findall(r"<td>\$([\d.]+)</td>", row)]
+                self.assertEqual(prices, [base, cached, output])
+                line = next(line for line in guide.splitlines() if url in line)
+                self.assertEqual([float(v) for v in re.findall(r"\$([\d.]+)", line)], prices)
+        self.assertIn("docs/PRICING.md", page)
 
     def test_missing_assets_and_anchors_fail_validation(self):
         with tempfile.TemporaryDirectory() as temporary:

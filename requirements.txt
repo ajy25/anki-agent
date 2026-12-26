@@ -1,5 +1,5 @@
 flask>=3.0
-groq>=0.11
+httpx>=0.27
 openai>=3.50,<4
 python-dotenv>=1.0
 bleach>=6.1

@@ -4,6 +4,8 @@ import argparse
 from contextlib import nullcontext
 import hashlib
 import json
+from importlib.metadata import version
+from release_checks import dependency_differences, read_pins
 import os
 from pathlib import Path
 import platform
@@ -25,6 +27,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--require-notarization", action="store_true")
+    parser.add_argument("--local-preview", action="store_true",
+                        help="Record installed dependency differences for an unreleasable local preview.")
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--unmounted", action="store_true",
                         help="Create the local HFS+ preview image without attaching a disk device.")
@@ -35,6 +39,12 @@ def main():
     notary = os.environ.get("MACOS_NOTARY_PROFILE")
     if args.require_notarization and not (identity and notary):
         parser.error("Public release requires MACOS_CODESIGN_IDENTITY and MACOS_NOTARY_PROFILE.")
+    if args.local_preview and (args.require_notarization or identity or notary):
+        parser.error("Local previews require ad hoc signing and cannot be notarized.")
+    dependencies = {name: version(name) for name in read_pins()}
+    differences = dependency_differences(dependencies)
+    if differences and not args.local_preview:
+        parser.error("Install the pinned package versions for " + ", ".join(differences))
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ROOT))
@@ -77,13 +87,25 @@ def main():
         (stage / "Applications").symlink_to("/Applications")
         (stage / "Start here.txt").write_text(
             "Welcome to Anki Agent\n\n"
-            "1. Drag Anki Agent.app onto Applications.\n"
-            "2. Open Anki Agent from Applications.\n"
-            "3. In Setup, add a Groq key, an OpenRouter key, or both, and test each key.\n"
+            "1. Open Anki on this Mac and sync your cards. Get Anki at https://apps.ankiweb.net/\n"
+            "2. Drag Anki Agent.app onto Applications, then open it from Applications.\n"
+            "3. In Setup, paste your OpenRouter key. Click Get key if you need one.\n"
             "4. Choose your Anki profile and deck, then click Save & open deck.\n"
-            "5. Leave the window open while your deck is prepared. The tutor opens when ready.\n\n"
-            "Anki must already be installed with your cards on this Mac.\n"
-            "Choose a model from your connected services in the app.\n\n"
+            "   You can skip semantic search and Ambient Tutor. Both can be added later.\n"
+            "5. Choose a model and reasoning effort. Tutor searches before each reply.\n"
+            "   See https://github.com/ajy25/anki-agent/blob/main/docs/PRICING.md for rates.\n\n"
+            "Optional — find notes by meaning\n"
+            "Choose Set up semantic search or open Tutor → Settings → Semantic search.\n"
+            "Check the price before you build. OpenRouter embeds note fronts and backs.\n"
+            "The index stays on your Mac and can update when you refresh your deck.\n\n"
+            "Optional — get an explanation when you flip each card\n"
+            "Choose Tutor → Ambient whenever you want to set this up. Click Install in Anki,\n"
+            "confirm in Anki, then quit Anki with Command-Q and reopen it. Keep Anki Agent open.\n"
+            "Once connected, click Start Ambient. New questions send text to your model\n"
+            "provider and may cost credits even if you skip the card. Undo can reuse the last\n"
+            "three completed explanations for free. Stop Ambient clears this memory.\n\n"
+            "Installing with an assistant?\n"
+            "https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md\n\n"
             "Full setup guide and troubleshooting:\n"
             "https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md\n\n"
             + ("This build is signed and notarized.\n" if notary else
@@ -119,12 +141,9 @@ def main():
                 revision += "-dirty"
         except (OSError, subprocess.CalledProcessError):
             revision = None
-        from importlib.metadata import version
-        dependencies = {line.split("==")[0]: version(line.split("==")[0])
-                        for line in (ROOT / "packaging/requirements-macos.txt").read_text().splitlines()
-                        if "==" in line}
         manifest = {"version": VERSION, "dependencies": dependencies, "source_revision": revision,
                     "architecture": suffix, "notarized": bool(notary),
+                    "local_preview": args.local_preview, "dependency_differences": differences,
                     "smoke_test": json.loads(report.read_text()), "files": {}}
         for path in (dmg, archive):
             manifest["files"][path.name] = {"bytes": path.stat().st_size,

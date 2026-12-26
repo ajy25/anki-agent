@@ -1,6 +1,6 @@
 """Retrieval and real MCP protocol checks; synthetic notes, no paid API calls."""
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import base64
 import csv
 import hashlib
@@ -291,6 +291,70 @@ class SetupTests(unittest.TestCase):
         self.source.touch()
         self.args = argparse.Namespace(collection=None, profile=None, deck=None, cache_dir=None)
 
+    def test_index_options_are_opt_in_and_never_become_server_build_flags(self):
+        from ankiagent import mcp_setup
+        import install_mcp
+        with patch.object(sys, "argv", ["install_mcp.py"]):
+            self.assertIsNone(mcp_setup.parse_args().index)
+        with patch.object(sys, "argv", ["install_mcp.py", "--index", "local", "--semantic-search"]), \
+                patch("sys.stderr"), self.assertRaises(SystemExit):
+            mcp_setup.parse_args()
+        with patch.object(install_mcp, "PYTHON", self.source), patch.object(install_mcp, "ENV", self.root), \
+                patch.object(install_mcp.shutil, "which", return_value="uv"), \
+                patch.object(install_mcp.subprocess, "call", return_value=0), patch.object(install_mcp, "run") as run:
+            (self.root / "pyvenv.cfg").touch()
+            install_mcp.install()
+            self.assertNotIn("requirements-mcp-local.txt", str(run.call_args))
+            install_mcp.install(local=True)
+            self.assertIn("requirements-mcp-local.txt", str(run.call_args))
+        self.args.collection = str(self.source)
+        self.args.read_only = True
+        self.args.local_semantic_search = True
+        flags = mcp_setup.client_config(self.args)["args"]
+        self.assertIn("--local-semantic-search", flags)
+        self.assertNotIn("--index", flags)
+        self.assertNotIn("--semantic-search", flags)
+
+    def test_interactive_installer_defaults_to_skip_and_requires_a_choice(self):
+        import install_mcp
+        from io import StringIO
+        plan = {"why": "meaning", "local": {"total": 5, "remaining": 2, "deck": "Study", "action": "update"},
+                "openrouter": {"remaining": 5, "estimate": .03, "action": "create"},
+                "openrouter_key_configured": False}
+        for provider in ("local", "openrouter"):
+            plan[provider]["plan"] = provider + "-hash"
+        for answer, expected in [("\n", "skip"), ("1\n", "local"), ("2\nn\n", "skip"),
+                                 ("openrouter\ny\n", "openrouter")]:
+            command = ["python", "-m", "ankiagent.mcp_setup", "--read-only"]
+            with patch.object(install_mcp.subprocess, "check_output", return_value=json.dumps(plan)) as preview, \
+                    patch.object(install_mcp, "install") as install, patch.object(install_mcp.subprocess, "run") as save, \
+                    patch("sys.stdin", StringIO(answer)), patch("sys.stderr", StringIO()) as report:
+                install_mcp.interactive_setup(command)
+                self.assertEqual(preview.call_args.args[0][-2:], ["--index", "preview"])
+                suffix = [] if expected == "skip" else ["--index-plan", expected + "-hash"]
+                self.assertEqual(command[3:], ["--read-only", "--index", expected, *suffix])
+                self.assertIn("2 pending", report.getvalue())
+                self.assertIn("0.030000", report.getvalue())
+                self.assertEqual(install.called, expected == "local")
+                self.assertEqual(save.called, expected == "openrouter")
+
+    def test_key_entry_is_private_and_separate_from_desktop(self):
+        from ankiagent.mcp_setup import save_key
+        from ankiagent.mcp_semantic import _key
+        with patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root)}, clear=True), \
+                patch("getpass.getpass", return_value="test-only-key") as hidden, \
+                patch("sys.stdin.isatty", return_value=False) as tty, patch("sys.stderr") as logs:
+            with self.assertRaisesRegex(ValueError, "terminal"):
+                save_key()
+            hidden.assert_not_called()
+            tty.return_value = True
+            save_key()
+            self.assertEqual(_key(), "test-only-key")
+            self.assertNotIn("test-only-key", str(logs.mock_calls))
+            self.assertFalse((self.root / ".env").exists())
+            if os.name == "posix":
+                self.assertEqual((self.root / "mcp" / ".env").stat().st_mode & 0o777, 0o600)
+
     def test_auto_profile_and_ambiguous_selection(self):
         from ankiagent.mcp_setup import client_config
         profiles = [{"name": "Study Profile", "path": str(self.source)}]
@@ -478,6 +542,179 @@ class SnapshotTests(unittest.TestCase):
 class ProtocolTests(Fixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.prepare()
+
+    async def test_local_index_setup_update_and_offline_mcp(self):
+        from ankiagent import mcp_local, semantic
+        from ankiagent.mcp_setup import preview_index
+        from ankiagent.mcp_semantic import VectorSearch
+        from mcp.shared.memory import create_connected_server_and_client_session
+        self.enterContext(patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root),
+                                                  "OPENROUTER_API_KEY": ""}))
+        cloud = self.enterContext(patch.object(semantic, "embed", side_effect=AssertionError))
+        loader = self.enterContext(patch.object(mcp_local, "load_encoder"))
+        encode = loader.return_value.encode
+        encode.side_effect = lambda texts, **kw: [[1.] + [0.] * (mcp_local.DIM - 1) for _ in texts]
+        original = self.source.read_bytes()
+        plan = preview_index(self.service)
+        self.assertEqual(plan["local"]["action"], "create")
+        self.assertEqual(plan["local"]["estimate"], 0)
+        self.assertGreater(plan["openrouter"]["estimate"], 0)
+        self.assertFalse(plan["openrouter_key_configured"])
+        loader.assert_not_called()
+        self.assertFalse(list(self.root.rglob("*.sqlite3")))
+        with self.assertRaisesRegex(ValueError, "key"):
+            VectorSearch(self.service).prepare(build=True)
+        vectors = VectorSearch(self.service, local=True)
+        # Missing snapshot can trigger a download only during setup.
+        loader.side_effect = [semantic.IndexErrorMessage("missing"), loader.return_value]
+        self.assertEqual(vectors.prepare(build=True)["indexed"], 5)
+        self.assertTrue(loader.call_args.kwargs["download"])
+        loader.side_effect = None
+        self.assertEqual(encode.call_count, 1)
+        vectors.prepare(build=True)
+        self.assertEqual(encode.call_count, 1)
+        self.assertEqual(preview_index(self.service)["local"]["action"], "reuse")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE notes SET front='changed' WHERE guid='a'")
+        plan = preview_index(self.service)
+        self.assertEqual(plan["local"]["action"], "update")
+        self.assertEqual(plan["local"]["remaining"], 1)
+        self.assertEqual(plan["openrouter"]["remaining"], 5)
+        self.assertEqual(vectors.prepare(build=True)["indexed"], 5)
+        self.assertEqual(encode.call_args.args[0], ["changed\nfirst"])
+        loader.reset_mock()
+        self.service.vectors = VectorSearch(self.service, local=True)
+        async with create_connected_server_and_client_session(create_server(self.service)) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            self.assertFalse(any("index" in name for name in tools))
+            self.assertFalse(tools["search_similar_notes"].annotations.openWorldHint)
+            self.assertNotIn("OpenRouter", tools["search_similar_notes"].description)
+            status = (await client.call_tool("collection_status", {})).structuredContent
+            self.assertEqual(status["vector_search"]["provider"], "local")
+            with patch.object(mcp_local, "model_available", return_value=False):
+                status = (await client.call_tool("collection_status", {})).structuredContent
+                self.assertFalse(status["vector_search"]["text_queries"])
+                self.assertTrue(status["vector_search"]["available"])
+            seed = await client.call_tool("search_similar_notes", {"guid":"a", "deck":"Study", "exact_tags":[S1]})
+            self.assertEqual([n["guid"] for n in seed.structuredContent["notes"]], ["e"])
+            loader.assert_not_called()
+            query = await client.call_tool("search_similar_notes", {"query":"alpha", "deck":"Study"})
+            self.assertEqual(query.structuredContent["query_cost_usd"], 0)
+            self.assertEqual(query.structuredContent["returned"], 3)
+            loader.assert_called_once_with()
+        cloud.assert_not_called()
+        self.assertEqual(original, self.source.read_bytes())
+
+    async def test_cloud_setup_reuses_desktop_rows_without_writing_to_desktop(self):
+        from array import array
+        from ankiagent import semantic
+        from ankiagent.mcp_semantic import VectorSearch
+        from ankiagent.mcp_setup import preview_index
+        self.enterContext(patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root),
+                                                 "OPENROUTER_API_KEY": "fake"}))
+        requests = []
+        def fake_embed(client, inputs, cancel, **kwargs):
+            requests.append(inputs)
+            return [array("f", [1.] + [0.] * (semantic.DIM - 1)) for _ in inputs], .001, 7
+        self.enterContext(patch.object(semantic, "embed", side_effect=fake_embed))
+        self.enterContext(patch.object(semantic.SemanticIndex, "_client", side_effect=nullcontext))
+        vectors = VectorSearch(self.service)
+        vectors.prepare(build=True)
+        vectors.desktop.parent.mkdir()
+        vectors.folder.rename(vectors.desktop)
+        path = next(vectors.desktop.glob("*.sqlite3"))
+        original = path.read_bytes()
+        with closing(sqlite3.connect(self.db)) as db:
+            back = db.execute("SELECT back FROM notes WHERE guid='e'").fetchone()[0]
+        self.assertEqual(preview_index(self.service)["openrouter"]["action"], "reuse")
+        self.assertEqual(vectors.prepare(build=True)["origin"], "desktop")
+        self.assertFalse(vectors.folder.exists())
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE notes SET back='edited' WHERE guid='e'")
+        plan = preview_index(self.service)["openrouter"]
+        self.assertEqual((plan["action"], plan["remaining"]), ("update", 1))
+        self.assertEqual(len(requests), 1)
+        result = vectors.prepare(build=True)
+        self.assertEqual((result["indexed"], result["origin"]), (5, "mcp"))
+        self.assertEqual(requests[1:], [["beta\nedited"]])
+        self.assertEqual(original, path.read_bytes())
+        self.assertEqual(preview_index(self.service)["openrouter"]["remaining"], 0)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE notes SET back=? WHERE guid='e'", (back,))
+        with self.service.connect() as con:
+            status = vectors.status(con)
+            self.assertEqual((status["origin"], status["indexed"]), ("mcp+desktop", 5))
+        matrices = []
+        def new_matrix(*args):
+            matrices.append(array(*args))
+            return matrices[-1]
+        with patch.object(semantic, "array", side_effect=new_matrix):
+            plan = vectors.prepare()
+            self.assertEqual((plan["remaining"], plan["reusable"], plan["action"]), (0, 1, "update"))
+            self.assertEqual(vectors.prepare(build=True, plan=plan["plan"])["indexed"], 5)
+        self.assertTrue(matrices)
+        self.assertFalse(any(matrices))
+        self.assertEqual(vectors.prepare()["action"], "reuse")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(original, path.read_bytes())
+
+    async def test_changed_plan_cannot_upload_different_notes(self):
+        from ankiagent import semantic
+        from ankiagent.mcp_semantic import VectorSearch
+        vectors = VectorSearch(self.service)
+        approved = vectors.prepare()["plan"]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE notes SET front='different' WHERE guid='a'")
+        with patch.object(semantic, "embed") as embed:
+            with self.assertRaisesRegex(ValueError, "preview"):
+                vectors.prepare(build=True, plan=approved)
+            with self.assertRaisesRegex(ValueError, "preview"):
+                VectorSearch(self.service, local=True).prepare(build=True, plan=approved)
+            embed.assert_not_called()
+        self.assertFalse(vectors.folder.exists())
+
+    async def test_vector_search_opt_in_and_read_only_seed(self):
+        from mcp.shared.memory import create_connected_server_and_client_session
+        from ankiagent.mcp_semantic import VectorSearch
+        from ankiagent import semantic
+        from array import array
+        self.enterContext(patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root),
+                                                 "OPENROUTER_API_KEY": "fake"}))
+        requests = []
+        def fake_embed(client, inputs, cancel, **kwargs):
+            requests.append(inputs)
+            return [array("f", [1.] + [0.] * (semantic.DIM - 1)) for _ in inputs], .001, 7
+        self.enterContext(patch.object(semantic, "embed", side_effect=fake_embed))
+        self.enterContext(patch.object(semantic.SemanticIndex, "_client", side_effect=nullcontext))
+        vectors = self.service.vectors = VectorSearch(self.service)
+        self.assertEqual(vectors.prepare()["remaining"], 5)
+        self.assertFalse(self.service.status()["vector_search"]["available"])
+        self.assertEqual(requests, [])
+        self.assertEqual(vectors.prepare(build=True)["indexed"], 5)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(vectors.prepare(build=True)["remaining"], 0)
+        before = self.source.read_bytes()
+        async with create_connected_server_and_client_session(create_server(self.service)) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            self.assertTrue(tools["search_similar_notes"].annotations.openWorldHint)
+            self.assertTrue(tools["search_similar_notes"].annotations.readOnlyHint)
+            status = (await client.call_tool("collection_status", {})).structuredContent
+            self.assertEqual(status["vector_search"]["indexed"], 5)
+            seed = await client.call_tool("search_similar_notes", {"guid":"a", "deck":"Study", "exact_tags":[S1]})
+            self.assertEqual([n["guid"] for n in seed.structuredContent["notes"]], ["e"])
+            self.assertEqual(len(requests), 1)
+            query = await client.call_tool("search_similar_notes", {"query":"alpha", "deck":"Study"})
+            self.assertEqual({n["guid"] for n in query.structuredContent["notes"]}, {"a", "c", "e"})
+            self.assertEqual(query.structuredContent["notes"][0]["match_type"], "keyword_and_vector")
+            self.assertAlmostEqual(query.structuredContent["query_cost_usd"], .001)
+            again = await client.call_tool("search_similar_notes", {"query":"alpha", "hybrid":False})
+            self.assertEqual(again.structuredContent["query_cost_usd"], 0)
+            self.assertEqual(requests[1:], [["alpha"]])
+            for args in ({"query":"tag:Secret"}, {"query":"tags:Secret"}, {"query":"TAGS:Secret"}, {"guid":"b", "deck":"Study"}, {"guid":"a", "query":"extra"}):
+                self.assertTrue((await client.call_tool("search_similar_notes", args)).isError)
+            self.assertEqual(len(requests), 2)
+        self.assertEqual(before, self.source.read_bytes())
+        self.assertEqual(len(requests), 2)
 
     async def test_real_mcp_discovery_search_validation_and_no_collection_writes(self):
         from mcp.shared.memory import create_connected_server_and_client_session

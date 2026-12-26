@@ -62,13 +62,15 @@ p { margin: 12px 0; }
 .guide .links { font-size: 15px; margin: 20px 0 0; }
 .prompt { background: #f6f8fa; border: 1px solid var(--line); border-radius: 13px; padding: 23px; }
 blockquote { font: 14px/1.6 ui-monospace, Menlo, monospace; white-space: pre-line; overflow-wrap: anywhere; margin: 0; }
-#copy-tools { font-size: 14px; margin-top: 18px; }
+.copy-tools { font-size: 14px; margin-top: 18px; }
 button { font-weight: 600; margin-right: 8px; }
 [role=status] { display: inline-block; color: var(--accent); }
 figure { margin: 0; }
 video { display: block; width: 100%; aspect-ratio: 8 / 5; background: #181a1f; border-radius: 10px; }
 figcaption { text-align: center; }
-ol { padding-left: 20px; }
+ol, ul { padding-left: 20px; }
+#desktop-agent { border-block: 1px solid var(--line); }
+#desktop-agent summary { color: var(--accent); }
 li { margin: 6px 0; }
 .questions h2 { margin-bottom: 18px; }
 details { border-bottom: 1px solid var(--line); padding: 16px 0; }

@@ -54,7 +54,7 @@ class TutorInputTests(unittest.TestCase):
 
         fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         for patcher in (
-            patch.dict(os.environ, {"LLM_PROVIDER": "groq", "LLM_MODEL": "openai/gpt-oss-120b"}),
+            patch.dict(os.environ, {"LLM_PROVIDER": "openrouter", "LLM_MODEL": "openai/gpt-6-luna"}),
             patch.object(llm, "get_client", return_value=fake),
             patch.object(llm.time, "sleep"),
             patch.object(llm.search, "fast_search", return_value=[{
@@ -76,7 +76,7 @@ class TutorInputTests(unittest.TestCase):
         self.assertNotIn(llm.TUTOR_FIRST_TURN_FORMAT, prompt)
 
     def test_full_multiline_card_is_the_user_message_for_both_models(self):
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 self.calls.clear()
                 result = self.client.post("/api/tutor", json={
@@ -94,7 +94,7 @@ class TutorInputTests(unittest.TestCase):
                 self.assertEqual(result.get_json()["answer"], "Card explanation [1].")
                 self.assertTrue(result.get_json()["sources"][0]["cited"])
 
-    def test_followup_keeps_raw_history_and_drops_first_reply_format(self):
+    def test_followup_preserves_card_and_explanation_but_resets_source_numbers(self):
         history = [
             {"role": "user", "content": CARD},
             {"role": "assistant", "content": "Card explanation [1]."},
@@ -103,7 +103,8 @@ class TutorInputTests(unittest.TestCase):
         result = self.client.post("/api/tutor", json={"messages": history})
         self.assertEqual(result.status_code, 200)
         first = self.calls[0]
-        self.assertEqual(first["messages"][1:], history)
+        self.assertEqual(first["messages"][1:], [history[0], {"role":"assistant", "content":"Card explanation."}, history[2]])
+        self.assertEqual(history[1]["content"], "Card explanation [1].")
         self.assertNotIn(llm.TUTOR_FIRST_TURN_FORMAT, first["messages"][0]["content"])
         self.assertEqual(first["tool_choice"]["function"]["name"], "search_deck")
 
@@ -115,7 +116,7 @@ class TutorInputTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_greeting_recovers_from_named_tool_rejection_for_both_models(self):
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 response = SimpleNamespace(choices=[SimpleNamespace(
                     message=SimpleNamespace(content="How can I help with your cards?", tool_calls=[]),
@@ -130,13 +131,13 @@ class TutorInputTests(unittest.TestCase):
                         [{"role": "user", "content": "hi"}], model=model,
                     )
                 self.assertEqual(answer, "How can I help with your cards?")
-                self.assertEqual(sources, [])
+                self.assertEqual(debug["agent_trace"][0]["tool"], "search_deck")
                 self.assertEqual(create.call_count, 2)
                 first, second = [c.kwargs for c in create.call_args_list]
                 self.assertEqual(first["tool_choice"]["function"]["name"], "search_deck")
                 self.assertEqual(second["tool_choice"], "auto")
                 self.assertEqual(second["tools"], llm.TUTOR_TOOLS)
-                self.assertEqual(second["messages"], first["messages"])
+                self.assertIn("App deck lookup", second["messages"][-1]["content"])
                 self.assertTrue(debug["tool_choice_fallback"])
                 self.assertEqual(debug["response_retries"], 0)
                 self.assertNotIn("error", debug)
@@ -214,7 +215,7 @@ class TutorInputTests(unittest.TestCase):
         ):
             result = self.client.post("/api/tutor", json={
                 "messages": [{"role": "user", "content": CURRENT_CARD}],
-                "model": "qwen/qwen3.8-27b",
+                "model": "deepseek/deepseek-v4.1-flash-1214",
             })
         self.assertEqual(result.status_code, 200)
         body = result.get_json()
@@ -224,7 +225,7 @@ class TutorInputTests(unittest.TestCase):
         for request in self.calls:
             users = [m["content"] for m in request["messages"] if m["role"] == "user"]
             self.assertEqual(users, [CURRENT_CARD])
-            self.assertEqual(request["model"], "qwen/qwen3.8-27b")
+            self.assertEqual(request["model"], "deepseek/deepseek-v4.1-flash-1214")
 
     def test_persistent_false_empty_claim_is_an_error_with_no_sources(self):
         def failed(**kwargs):
@@ -256,7 +257,7 @@ class TutorInputTests(unittest.TestCase):
             {"role": "assistant", "content": "Earlier explanation."},
             {"role": "user", "content": "Why does it take time?"},
         ]
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 create = Mock(side_effect=[
                     TimeoutError("temporary outage"),
@@ -266,6 +267,10 @@ class TutorInputTests(unittest.TestCase):
                     )]),
                     SimpleNamespace(choices=[SimpleNamespace(
                         message=SimpleNamespace(content="Your message is empty.", tool_calls=[]),
+                    )]),
+                    SimpleNamespace(choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="", tool_calls=[SimpleNamespace(id="required",
+                            function=SimpleNamespace(name="search_deck", arguments='{"query":"heart"}'))]),
                     )]),
                     SimpleNamespace(choices=[SimpleNamespace(
                         message=SimpleNamespace(content="Recovered explanation.", tool_calls=[]),
@@ -289,11 +294,11 @@ class TutorInputTests(unittest.TestCase):
                     "TimeoutError:temporary outage", "empty_response", "false_empty_input",
                 ])
                 self.assertEqual(failures[1]["finish_reason"], "length")
-                self.assertEqual(create.call_count, 4)
+                self.assertEqual(create.call_count, 5)
                 self.assertEqual(sleep.call_args_list, [call(0.5), call(1.0), call(2.0)])
-                for request in create.call_args_list:
+                for request in create.call_args_list[:-1]:
                     self.assertEqual(request.kwargs["model"], model)
-                    self.assertEqual(request.kwargs["messages"][1:], history)
+                    self.assertEqual(request.kwargs["messages"][1:1+len(history)], history)
                     self.assertEqual(request.kwargs["tool_choice"]["function"]["name"], "search_deck")
 
     def test_persistent_provider_or_empty_failure_stops_after_four_attempts(self):

@@ -2,6 +2,30 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
+## 1.7.0
+
+### Anki Agent MCP
+
+- Added [opt-in vector search](docs/MCP.md#optional-vector-search) by note GUID or text. During MCP setup, preview pending notes and cost, then choose local MiniLM, OpenRouter or skip. Updates reuse existing vectors, including matching Desktop entries.
+
+### Anki Agent Desktop
+
+- Added a [command-line installer](docs/DESKTOP_INSTALL.md#2-install-from-terminal) with a folder prompt, release verification and rollback on failed upgrades.
+- Ambient can restore up to three previous explanations and their sources after an undo without another model request.
+- Regular and Ambient Tutor require a deck search before each new reply. Ambient can compare several alternatives in **Tell them apart** and checks each bullet’s citations separately.
+- Desktop reuses the local search index after ordinary reviews and updates the changed card records at startup.
+- Added OpenRouter Free Router as an optional chat model for Tutor, Ambient, AI assist and Deep search. It uses automatic reasoning settings and tracks token counts at zero chat cost.
+- Added per-model reasoning effort. DeepSeek V4.1 Flash 1214 and Tencent Hy4.1 Flash replace Gemini. GPT-6 Luna remains the default.
+- Weighted front and back text above tags and supplementary mentions. Repeated semantic queries reuse similarity scores across filters and pages.
+- Switched to OpenRouter for all AI features. Existing OpenRouter keys and deck choices carry over.
+- Added optional semantic search to Search, Tutor and Ambient, with a cost preview, resumable local index, incremental updates and per-deck controls.
+- Added optional Ambient Tutor with guided add-on installation, connection checks and explanations that appear on the matching card flip. Choose **Show prompt** to read the original card text.
+- Added separate system prompts and first-reply instructions for regular and Ambient Tutor.
+- Ambient now targets about 150 words, prioritizes a relevant pharmacology or pathology section and ends with the current note’s tagged yield.
+- Added cumulative input tokens, output tokens and estimated USD cost for each chat or Ambient session, including tool calls and retries.
+- Added [Desktop installation instructions for assistants](docs/DESKTOP_INSTALL.md) and a [pricing guide](docs/PRICING.md) covering GPT-6 Luna, session estimates and index updates.
+- Updated Setup and the half-screen layout. The window opens on the right and resizes down to 360 pixels wide. Sources and deck filters expand on demand in narrow windows.
+
 ## [1.6.1](https://github.com/ajy25/anki-agent/releases/tag/v1.6.1) — 2026-12-15
 
 ### Anki Agent MCP

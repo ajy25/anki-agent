@@ -21,10 +21,22 @@
         {% for provider_label, choices in model_groups.items() %}
         <optgroup label="{{ provider_label }}">
         {% for model_id, label in choices.items() %}
-        <option value="{{ model_id }}"{% if model_id == default_model %} selected{% endif %}>{{ label }}</option>
+        <option value="{{ model_id }}"{% if model_id == default_model %} selected{% endif %} data-efforts="{{ effort_levels(model_id)|join(',') }}" data-default-effort="{{ get_effort(model_id) }}">{{ label }}</option>
         {% endfor %}
         </optgroup>
         {% endfor %}
+      </select>
+    </label>
+    <label class="model-picker effort-picker" for="effort-select">
+      <span>Effort</span>
+      <select id="effort-select" aria-label="Reasoning effort" title="Higher reasoning effort can take longer and cost more">
+        <option value="auto" hidden disabled>Auto</option>
+        <option value="none">Off</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">Extra high</option>
+        <option value="max">Max</option>
       </select>
     </label>
     <span class="desktop-model-name" id="desktop-model-name" aria-live="polite"
@@ -42,6 +54,8 @@
     </div>
   </header>
 
+  <p id="free-router-note" hidden>Chat is free. Semantic search can still use OpenRouter credits.</p>
+  <button type="button" id="semantic-banner" hidden></button>
   <section class="searchbar">
     <form id="search-form" autocomplete="off">
       <input
@@ -71,15 +85,19 @@
       <label for="id-branch">Tag branch</label>
       <select id="id-branch"></select>
     </div>
+    <div class="semantic-bar">
+      <label id="semantic-query-label" hidden><input id="semantic-query" type="checkbox" checked> Include similar notes</label>
+      <button id="search-semantic-open" type="button">Semantic search</button>
+    </div>
     <p id="search-mode-help" class="search-mode-help" aria-live="polite">Keyword search matches words and tags in your deck. No AI call.</p>
     <details class="search-help">
       <summary>How do the search options differ?</summary>
-      <p><strong>Keyword search:</strong> leave both options off when you know a term or tag, such as <code>sucralfate</code>. The app searches locally.</p>
+      <p><strong>Keyword search:</strong> leave the search options off when you know a term or tag, such as <code>sucralfate</code>. The app searches locally.</p>
       <p><strong>Question IDs</strong> finds numeric tags directly beneath a branch in your collection. For <code>Practice::A::123</code>, choose <code>Practice::A</code> and enter <code>123</code>. Use IDs you have permission to use. This search runs locally.</p>
       <p><strong>AI assist:</strong> describe what you want, such as “cards about drugs that protect gastric ulcers.” AI explores your deck's tags and tries keywords, then builds a search. Results match that search; they are not individually screened for relevance.</p>
       <p><strong>Deep search:</strong> use a more specific request, such as “gastric ulcer treatments that protect the mucosa rather than suppress acid.” AI first finds possible matches, then reviews short card excerpts and keeps those it judges relevant, with a brief reason for each.</p>
       <p>Deep search can take longer and use more API credits. For more than 120 candidates, you can narrow the request or continue; at most 400 candidates are reviewed per search. It can still miss relevant cards.</p>
-      <p>Choose one option at a time. Both AI options use your selected model. Expand <strong>Thinking</strong> in the results to inspect search activity and any reasoning text the model returns. Use <strong>Tutor</strong> when you want an explanation with card citations.</p>
+      <p>Choose one option at a time. With semantic search on, AI assist and Deep search also consider notes that match by meaning. Expand <strong>Thinking</strong> in the results to inspect search activity and any reasoning text the model returns. Use <strong>Tutor</strong> when you want an explanation with card citations.</p>
     </details>
     <div id="deck-pill" class="deck-pill" hidden></div>
     <div id="active-tags" class="active-tags"></div>
@@ -92,6 +110,8 @@
   </section>
 
   <main>
+    <button type="button" class="copy-all-ids" id="sidebar-toggle" aria-controls="sidebar"
+            aria-expanded="false">Decks &amp; filters</button>
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-section">
         <button type="button" class="copy-all-ids" id="refresh-index">Refresh deck</button>
@@ -150,6 +170,41 @@
     <img class="image-viewer-image" alt="" />
   </dialog>
 
+  <dialog id="semantic-dialog" class="tutor-settings-dialog" aria-labelledby="semantic-title">
+    <div class="tutor-settings-heading">
+      <h2 id="semantic-title">Semantic search</h2>
+      <button id="semantic-close" type="button">Close</button>
+    </div>
+    <p class="semantic-intro">Find notes by meaning and help Tutor compare similar concepts.</p>
+    <section class="semantic-box">
+      <strong id="semantic-deck"></strong>
+      <div id="semantic-count" role="status">Checking your deck…</div>
+      <progress id="semantic-progress" hidden></progress>
+      <div id="semantic-estimate"></div>
+      <div id="semantic-info" class="muted"></div>
+    </section>
+    <p class="muted">OpenRouter and its embedding provider receive note fronts, backs and semantic search queries. Vectors stay on this Mac.</p>
+    <label class="semantic-auto"><input type="checkbox" id="semantic-auto" checked> Update automatically when the deck refreshes</label>
+    <p class="muted" id="semantic-auto-help">Updates send only new or changed text. Keep studying while the index builds.</p>
+    <div id="semantic-alert" role="alert"></div>
+    <div class="semantic-buttons">
+      <button id="semantic-update" type="button" disabled>Build index</button>
+      <button id="semantic-later" type="button">Skip for now</button>
+      <button id="semantic-disable" type="button" hidden>Turn off</button>
+    </div>
+    <details id="semantic-more" hidden>
+      <summary>Manage index</summary>
+      <div class="semantic-buttons">
+        <button id="semantic-rebuild" type="button">Rebuild index</button>
+        <button id="semantic-delete" type="button">Delete index</button>
+      </div>
+      <div id="semantic-confirm" hidden>
+        <p id="semantic-confirm-text"></p>
+        <button type="button" id="semantic-yes">Confirm</button>
+        <button type="button" id="semantic-no">Cancel</button>
+      </div>
+    </details>
+  </dialog>
   <dialog id="move-dialog" class="move-dialog" aria-label="Move cards to a deck"></dialog>
 
   <dialog id="tutor-settings-dialog" class="tutor-settings-dialog" aria-labelledby="tutor-settings-title">
@@ -170,13 +225,21 @@
       </label>
       <p class="muted">Turn off to keep your Tutor chat on this Mac between launches. Clear chat always starts a fresh conversation.</p>
       <p id="chat-history-status" role="status" aria-live="polite"></p>
+      <button id="semantic-open" type="button">Semantic search</button>
+      <div class="prompt-target">
+        <label for="tutor-prompt-mode">Instructions for</label>
+        <select id="tutor-prompt-mode">
+          <option value="tutor">Tutor</option>
+          <option value="ambient">Ambient Tutor</option>
+        </select>
+      </div>
       <fieldset id="tutor-prompt-fields" disabled>
         <label for="tutor-system-prompt">System prompt</label>
-        <p class="muted" id="tutor-prompt-help">Edit the instructions that guide Tutor’s answers. Saved changes apply to your next message; start a new chat for a fresh conversation.</p>
+        <p class="muted" id="tutor-prompt-help"></p>
         <textarea id="tutor-system-prompt" rows="10" maxlength="20000" required aria-describedby="tutor-prompt-help"></textarea>
         <details>
           <summary>First-reply instructions</summary>
-          <p class="muted">Added only to the first reply of a new chat. Edit these to change the initial answer format, or leave blank to use only the system prompt.</p>
+          <p class="muted">These apply to the first reply in each chat or the first explanation of each Ambient card. Leave blank to use only the system prompt.</p>
           <label class="sr-only" for="tutor-first-turn">First-reply instructions</label>
           <textarea id="tutor-first-turn" rows="6" maxlength="20000"></textarea>
         </details>

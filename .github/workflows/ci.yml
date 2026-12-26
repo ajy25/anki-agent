@@ -121,6 +121,8 @@ jobs:
         env:
           SOURCE_REVISION: ${{ github.sha }}
         run: python packaging/release_checks.py --artifacts dist --revision "$SOURCE_REVISION"
+      - name: Test the standalone Desktop installer without launching the app
+        run: python -I install_desktop.py --archive dist/*.zip --destination "$RUNNER_TEMP/Test Applications"
       - name: Save verified Mac downloads
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

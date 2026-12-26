@@ -82,6 +82,14 @@ def create_server(service, port: int = 8766, *, edit_python=None, reader=None, l
         "For a batch use preview_changes, then inspect_changes. Present all counts, destinations, "
         "preset and sibling effects, skipped cards, and examples. Require explicit approval of the "
         "specific preview before apply_changes. No automatic retries. Undo needs fresh approval.")
+    if service.vectors and local:
+        query_policy = ("The model embeds queries locally." if service.vectors.local else
+                        "Queries go to OpenRouter and may incur charges.")
+        instructions += (
+            " With vector_search.available, use search_similar_notes for conceptual matches. "
+            "Prefer an indexed seed guid for local related notes. Only send plain query text "
+            f"when vector_search.text_queries is true. {query_policy} "
+            "Use search_notes for exact terms, tags or private lookups. Never infer coverage from a shortlist.")
     server = FastMCP("AnkiAgent", instructions=instructions, host="127.0.0.1", port=port,
                      json_response=True, stateless_http=True, log_level="WARNING")
     readonly = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -135,6 +143,10 @@ def create_server(service, port: int = 8766, *, edit_python=None, reader=None, l
         server.tool(annotations=write, structured_output=True)(organizer.apply_deck_moves)
 
         server.tool(annotations=write, structured_output=True)(workspace.apply_changes)
+    if local and service.vectors:
+        fn = service.vectors.search_similar_notes
+        hints = ToolAnnotations(readOnlyHint=True, openWorldHint=not service.vectors.local)
+        server.tool(annotations=hints, structured_output=True, description=f"{query_policy} {fn.__doc__}")(fn)
     if local:
         export = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
         server.tool(annotations=export, structured_output=True)(workspace.build_deck_package)
@@ -206,6 +218,11 @@ def add_source_options(parser):
     source.add_argument("--profile", help="Anki profile name, e.g. 'User 1'.")
     parser.add_argument("--deck", help="Deck subtree. An empty string selects the whole collection.")
     parser.add_argument("--cache-dir", help="Dedicated MCP index directory.")
+    vectors = parser.add_mutually_exclusive_group()
+    vectors.add_argument("--semantic-search", action="store_true",
+                         help="Use existing OpenRouter vectors and paid query embeddings on STDIO.")
+    vectors.add_argument("--local-semantic-search", action="store_true",
+                         help="Use an existing local MiniLM index on STDIO, without downloading anything.")
 
 
 def resolve_source(args):
@@ -238,19 +255,36 @@ def resolve_source(args):
     return path, (deck or "").strip(), Path(cache).expanduser().resolve()
 
 
-def configure(args):
-    path, deck, cache = resolve_source(args)
+def scoped_cache(cache, path, deck):
+    import hashlib
+    return cache / hashlib.sha256(f"{path}\0{deck}".encode()).hexdigest()[:16]
+
+
+def configure(args, *, source=None):
+    path, deck, cache = source or resolve_source(args)
+    vector_mode = any(getattr(args, key, False) for key in
+                      ("semantic_search", "local_semantic_search", "semantic_preview"))
+    if vector_mode and getattr(args, "transport", "stdio") != "stdio":
+        raise ValueError("Vector search requires a local STDIO connection.")
+    if vector_mode and not args.cache_dir and not os.getenv("ANKIAGENT_MCP_CACHE_DIR"):
+        cache = scoped_cache(cache, path, deck)
     # The shared desktop ingestion module reads its defaults at import time.
     os.environ.update(DECK_PATH=str(path), DECK_NAME=deck, ANKIAGENT_CACHE_DIR=str(cache))
     from .retrieval import RetrievalService
-    return RetrievalService(cache / "anki.db", path, deck_scope=deck, rebuild=args.rebuild)
+    service = RetrievalService(cache / "anki.db", path, deck_scope=deck, rebuild=getattr(args, "rebuild", False))
+    if vector_mode:
+        from .mcp_semantic import VectorSearch
+        service.vectors = VectorSearch(service, local=getattr(args, "local_semantic_search", False))
+    return service
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run AnkiAgent MCP (guarded local edits by default).")
     add_source_options(ap)
     ap.add_argument("--rebuild", action="store_true", help="Rebuild the local search cache on first use.")
-    ap.add_argument("--status", action="store_true", help="Prepare the index, print status, and exit.")
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument("--status", action="store_true", help="Prepare the index, print status, and exit.")
+    action.add_argument("--semantic-preview", action="store_true", help="Estimate pending embedding costs offline.")
     ap.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
     ap.add_argument("--port", type=int, default=8766, help="Loopback HTTP port (default 8766).")
     args = ap.parse_args(argv)
@@ -261,6 +295,9 @@ def main(argv=None) -> int:
             # Fail before a potentially expensive index build if the extra is absent.
             import mcp.server.fastmcp  # noqa: F401
         service = configure(args)
+        if args.semantic_preview:
+            print(json.dumps(service.vectors.prepare(), indent=2))
+            return 0
         edit_python = edit_runtime(args.anki_python) if edits_requested(args, service.collection_path) else None
         reader = native_runtime(args.anki_python) if args.anki_python and not edit_python else None
         service.edits_enabled = bool(edit_python)

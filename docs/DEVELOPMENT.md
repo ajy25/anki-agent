@@ -1,6 +1,6 @@
 # Run or develop Anki Agent from source
 
-Use this guide to run and develop the source code. For the installed app, see the **[Mac setup guide](MAC_SETUP.md)**.
+Use this guide to run and develop the source code. To install a packaged app, follow the [Mac setup guide](MAC_SETUP.md) or the [instructions for an assistant](DESKTOP_INSTALL.md).
 
 ## Install dependencies
 
@@ -18,7 +18,7 @@ python -m pip install -r requirements.txt
 python launcher.py
 ```
 
-The setup screen accepts either or both Groq and OpenRouter keys, Anki profile, and deck selection. It saves the key in a private, plaintext `.env` file (mode `0600`) and preferences in `~/Library/Application Support/Anki Agent/`. The desktop app does not access Keychain. A preexisting `.env` can supply initial settings, but once settings have been saved, use the setup screen to change them.
+The setup screen accepts an OpenRouter key, Anki profile, and deck selection. It saves the key in a private, plaintext `.env` file (mode `0600`) and preferences in `~/Library/Application Support/Anki Agent/`. The desktop app does not access Keychain. A preexisting `.env` can supply initial settings, but once settings have been saved, use the setup screen to change them.
 
 To create a double-clickable development shortcut:
 
@@ -42,10 +42,9 @@ Edit `.env` with your own values:
 
 | Setting | Value |
 | --- | --- |
-| `LLM_PROVIDER` | `groq` (default) or `openrouter`. The source browser app also supports `openai`. |
-| `OPENROUTER_API_KEY` | Your [OpenRouter key](https://openrouter.ai/settings/keys), required only for `openrouter`. |
-| `LLM_MODEL` | Optional override; omit to use the provider default. See [available models](https://ajy25.github.io/anki-agent/#pricing). |
-| `GROQ_API_KEY` | Your Groq API key from [the Groq console](https://console.groq.com/keys). |
+| `OPENROUTER_API_KEY` | Your [OpenRouter key](https://openrouter.ai/settings/keys), required for AI features. |
+| `LLM_MODEL` | Optional override; omit to use the provider default. See [available models and prices](PRICING.md#model-rates). |
+| `LLM_REASONING_EFFORT` | Optional initial effort. The [picker](PRICING.md#reasoning-effort) stores valid per-model overrides locally. |
 | `DECK_PATH` | The local `collection.anki2` path. On a typical Mac: `~/Library/Application Support/Anki2/User 1/collection.anki2`. Replace `User 1` with the actual profile name. |
 | `DECK_NAME` | Exact deck name from Anki; use `::` between parent and child names. Leave blank to include the entire collection. |
 
@@ -61,22 +60,27 @@ Never commit `.env`, API keys, collections, or personal logs. See [`.env.example
 
 ## OpenRouter compatibility
 
-Set `LLM_PROVIDER=openrouter` and `OPENROUTER_API_KEY` for the source browser app. Remove a Groq-specific `LLM_MODEL`, or set a listed OpenRouter model ID. Desktop users save one or both keys in Setup; the model picker includes models from all connected services. See [app setup](MAC_SETUP.md).
+Set `OPENROUTER_API_KEY` for the source browser app. Desktop users save their OpenRouter key in [Setup](MAC_SETUP.md). The chat model picker is independent of the embedding model.
 
-The OpenAI-compatible client targets `https://openrouter.ai/api/v1`; it never uses `OPENAI_API_KEY` for OpenRouter. Key testing uses authenticated `GET /key` because `/models` is public. Client routing and request options are selected from each request’s model, without changing the process provider for concurrent requests. All AI paths use the same request adapter, which translates token limits and omits unsupported temperature settings for GPT-6 Luna. Reasoning is requested at low effort. The tool loop preserves OpenRouter `reasoning_details` and Gemini tool signatures between rounds, while showing only readable model-returned text in Thinking. Some models return no readable reasoning.
+Optional semantic search stores normalized float32 vectors in a separate SQLite file per collection, configured deck, embedding model and text format under the cache directory. The index includes a hash of the normalized front and back for each note GUID. A refresh drops stale rows before retrieval. Two workers send at most 128 texts per request to OpenRouter. Pending hashes and completed batches persist across restarts. The estimate uses approximately four UTF-8 bytes per token. Timing assumes one to three seconds per batch. Search combines keyword and cosine rankings using reciprocal rank fusion after applying metadata filters. See [semantic search](MAC_SETUP.md#semantic-search).
 
-Regression tests use the actual OpenAI SDK with mock HTTP/SSE responses, including Gemini search → tool result → cited answer, provider/key isolation, and Setup UI races. They make no paid requests; test actual provider availability with your own account before a release.
+The OpenAI-compatible client targets `https://openrouter.ai/api/v1`; it never uses `OPENAI_API_KEY` for OpenRouter. Key testing uses authenticated `GET /key` because `/models` is public. Client routing and request options are selected from each request’s model, without changing the process provider for concurrent requests. All chat requests use the same request adapter, which translates token limits and omits temperature for GPT-6 Luna, DeepSeek and `openrouter/free`. The [Free Router](PRICING.md#free-router) uses the picker’s Auto setting and sends no reasoning override. Every tool round keeps the router ID even if OpenRouter reports a specific model in the response. Each request captures its own model and reasoning effort, including retries and parallel Deep search batches. The tool loop preserves OpenRouter `reasoning_details` and provider tool metadata between rounds, while showing only readable model-returned text in Thinking. Some models return no readable reasoning.
+
+`TutorUsage` in [tutor_usage.py](../ankiagent/tutor_usage.py) prefers OpenRouter's reported `usage.cost`, including zero. The fallback uses `RATES` in USD per million tokens ordered by input, output and cache read. The [pricing guide](PRICING.md) explains cache writes, service tiers and long prompts. Keep the dated rates in that guide, the README and the website aligned with `RATES` and `semantic.PRICE` (USD per token). Query embeddings used by Tutor count toward both the active session and the index.
+
+Regression tests use the actual OpenAI SDK with mock HTTP/SSE responses, including streamed search → tool result → cited answer, provider/key isolation, and Setup UI races. They make no paid requests; test actual provider availability with your own account before a release.
 
 ## Study features
 
-- **MCP** exposes note retrieval, deck browsing, daily review statistics and tag-based move previews. Local STDIO editing is on by default for native collections. It delegates verified moves to Anki's native Python in an isolated process. Use `--read-only` to disable writes. No model key is required. See [MCP setup and tool reference](MCP.md). Install `requirements-mcp.txt` separately from the desktop dependencies.
-- **Keyword search** runs the local indexed text/tag search without a model call. See the [search guide](SEARCH.md) for the user-facing comparison.
-- **AI assist** (`assisted_search`) uses a tool loop to discover tags, browse the tag tree, and probe keyword searches. It returns an AND/OR keyword-and-tag plan, which is executed locally against the selected deck. There is no per-result model screening. The UI endpoint returns matches up to its 100,000-result safety bound.
+- **MCP** exposes note retrieval, deck browsing, daily review statistics and tag-based move previews. Local STDIO editing is on by default for native collections. It delegates verified moves to Anki's native Python in an isolated process. Use `--read-only` to disable writes. Standard MCP tools need no model key. The [optional vector tool](MCP.md#optional-vector-search) accepts a local seed GUID or a query embedded by local MiniLM or OpenRouter. Only `install_mcp.py --index local` adds `requirements-mcp-local.txt` to the MCP environment and permits a pinned model download. The server opens cached weights offline. See [MCP setup and tool reference](MCP.md). Install `requirements-mcp.txt` separately from the desktop dependencies.
+- **Keyword-only search** runs the local indexed text/tag search without a model call. **Include similar notes** can add semantic candidates for plain queries. See the [search guide](SEARCH.md) for the user-facing comparison.
+- **AI assist** (`assisted_search`) uses a tool loop to discover tags, browse the tag tree, and probe keyword searches. It returns an AND/OR keyword-and-tag plan, which is executed locally against the selected deck. An enabled semantic index adds candidates by meaning to both AI search modes. AI assist skips per-result model screening. The UI endpoint returns matches up to its 100,000-result safety bound.
 - **Deep search** (`deep_search`) first builds a broader plan and retrieves up to `DEEP_SCREEN_HARD_MAX` (400) candidates. When no candidates match, it tries relaxed tag-only or keyword-only plans. Above `DEEP_SCREEN_THRESHOLD` (120), it asks for refinement or confirmation before screening. Screening sends short front/back summaries (280-character text budget plus topic tags), in batches of 12 with up to four concurrent calls, and keeps the cards the model selects with brief reasons. It does not read full cards or evaluate the entire collection. Failed screening batches are reported as incomplete results.
-- **Tutor** (`/api/tutor`, `tutor_chat`) streams replies that cite source cards. It is read-only: its tools are `search_deck` and `read_note`. Failed responses retry up to three times after the initial attempt, for at most four attempts.
-- Tutor, AI assist, and Deep search expose model-returned reasoning and tool activity in a collapsible **Thinking** panel. If no reasoning is returned, the panel states that. Keyword search does not invoke the model.
-- The model picker is available in both desktop and browser views. **Settings → AI model…** focuses it on Mac. The combined menu groups models by provider and remembers the selected model for subsequent requests.
-- **Tutor → Settings** (also **Settings → Tutor settings…** on Mac) edits the Tutor system prompt and first-reply instructions through `/api/tutor/settings`. Instructions are stored in `tutor-settings.json` in the app data folder and read for each new Tutor request. The Tutor toolbar's text-size control is stored locally in the browser and scales conversation text and the composer.
+- **Tutor** (`/api/tutor`, `tutor_chat`) streams replies that cite source cards. It is read-only: its tools are `search_deck` and `read_note`. A named `search_deck` call is required before an answer. If a provider ignores the requirement, the app withholds its text and performs the scoped search itself. Failed responses retry up to three times after the initial attempt, for at most four attempts.
+- **Ambient Tutor** is optional on macOS and Linux. In **Tutor → Ambient**, open the bundled add-on in Anki or use **Download add-on** in a browser and install it via **Tools → Add-ons → Install from file**. Restart Anki, then choose **Start Ambient**. The add-on uses Anki’s reviewer hooks and a user-local Unix socket. Desktop matches each event to its scoped index and provides the exact card as the first source. Desktop preloads related notes using the current vector or keywords. This step is logged as `review_card`. The first model call still requires `search_deck`, with a scoped fallback if the provider skips the call. For **Tell them apart**, the first bullet must cite `[1]`. Each additional bullet must cite at least one other note retrieved by `search_deck` or `read_note` in this turn. Desktop buffers the section, checks each bullet’s source IDs and retains every valid alternative. The section requires a valid first bullet and at least one valid alternative. The reader can check the factual match by opening the cited notes. Ambient can restore the last three completed card explanations from session memory. It matches card ID, indexed text, deck, model and effort. Saving Ambient instructions or ending the session clears the cache. The UI buffers the reply until the matching answer event. The final yield line uses only the exact note’s recognized `#Low/HighYield` tags. See [review setup and API usage](MAC_SETUP.md#review-with-ambient-tutor).
+- Tutor, AI assist, and Deep search expose model-returned reasoning and tool activity in a collapsible **Thinking** panel. If no reasoning is returned, the panel states that. Keyword-only search does not invoke the model.
+- The model picker is available in both desktop and browser views. **Settings → AI model…** focuses it on Mac. The menu remembers the selected model for subsequent requests.
+- **Tutor → Settings** (also **Settings → Tutor settings…** on Mac) edits the Tutor system prompt and first-reply instructions through `/api/tutor/settings`. Regular and Ambient instructions are stored separately in `tutor-settings.json` and `ambient-tutor-settings.json` in the app data folder and read for each new request. The Tutor toolbar's text-size control is stored locally in the browser and scales conversation text and the composer.
 - **Move to deck** lets the user choose the destination for checked notes across pages or the current page if none are checked, preview the affected cards and confirm the move. Expandable rows load notes in batches of 50 through `/api/notes`. Manual moves and undo use Anki’s own runtime after Anki quits. Each change has a verified backup and worker record under `desktop-changes/`. The desktop app records original decks in `move_history.json` in the app data folder. **Recent changes** also supports undo for earlier suspension changes.
 - Card images load from `collection.media` beside the collection. For another media location, set `MEDIA_DIR`. Clicking an image opens a larger view.
 
@@ -85,6 +89,8 @@ Only cards within the chosen source deck and its subdecks move. The desktop app 
 Desktop AI features have read-only access to the collection. AI features send questions and relevant card text to the selected provider; OpenRouter routes these requests to its underlying providers. Citations help verify answers; they do not guarantee correctness.
 
 ## Refresh the source app's index
+
+Desktop checks the index once per startup or profile switch. If the collection file or WAL changed, a read-only SQLite transaction compares the scoped card identities, deck paths, ordered note fields and tags with the cache. When only scheduling data changed, Desktop commits changed card states and snapshot metadata together in the local index. A later Anki write remains visible as a change. Searchable edits, scope changes and manual refreshes trigger a full build.
 
 Restart after changing or syncing a collection. For the `.env`-configured browser app, force a rebuild with:
 
@@ -127,11 +133,15 @@ ankiagent/
   settings.py           Per-user preferences and app-managed .env credentials
   hotkeys.py            Native macOS hotkey registration
   app.py                Study UI server and APIs
+  tutor_usage.py        Count tokens and estimate costs across model calls
+  ambient.py            Match live review events to indexed cards and package the add-on
+  ambient_addon.py      Optional review events from Anki's GUI hooks
   ingest.py             Search-index creation
   parse.py              Anki collection and TSV reading
   search.py             Keyword and tag search
   llm.py                AI search and tutor
-  llm_client.py         Model/provider clients
+  llm_client.py         OpenRouter client
+  semantic.py           Background embeddings and cosine retrieval
   providers.py          Desktop provider metadata and credential names
   anki_runtime.py       Locate and check Anki’s Python interpreter
   collection_source.py  Read-only collection snapshots shared by Desktop and MCP
@@ -140,6 +150,8 @@ ankiagent/
   study.py              Numeric tag branches, block summaries and study statistics
   mcp_server.py         MCP registration and CLI
   mcp_setup.py          Installer verification and client settings
+  mcp_semantic.py       Optional MCP vector lookup and installer builds
+  mcp_local.py          Offline MiniLM embeddings for MCP
   mcp_collection.py     Read-only deck and daily review queries
   mcp_organize.py       Tag-based preview, inspection and change history
   native_moves.py       Isolated Anki worker for backups, moves and reversal

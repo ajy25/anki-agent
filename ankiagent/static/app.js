@@ -6,10 +6,12 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const state = {
   mode: "fast",
   model: "",               // selected model, captured separately for each request
+  effort: undefined,
   query: "",
   activeTags: new Set(),   // holds full hierarchical tag strings (exact-match)
   lastReq: 0,
   tutorMessages: [],
+  tutorUsage: null,
   tutorPending: false,
   tutorAbort: null,        // cancels a request when its conversation is discarded
   tutorLive: null,         // partial output; only completed answers enter history
@@ -30,11 +32,9 @@ const state = {
 const VALID_MODES = new Set(["fast", "tutor"]);
 const isChat = (mode) => mode === "tutor";
 const TUTOR_UI = {
-  title: "Tutor",
   placeholder: "Message the tutor…  (Enter to send, Shift+Enter for newline)",
   emptyTitle: "Ask the tutor anything",
-  emptySub: `The tutor searches your deck and grounds its answer in real cards,
-          citing them inline — sources show on the right.`,
+  emptySub: "Ask a question about your deck. Click a citation to see the original card.",
 };
 
 // ---------------------------------------------------------------------------
@@ -63,7 +63,15 @@ async function boot() {
   window.handleChatWindowClose = handleChatWindowClose;
 
   await Promise.all([loadStats(), loadTags(), loadDecks()]);
+  if (qs.get("semantic") === "preview") {
+    window.history?.replaceState(null, "", "/?mode=tutor");
+    await openSemantic(true);
+  }
   if (qs.get("settings") === "tutor") openTutorSettings();
+  if (qs.get("settings") === "ambient" && isChat(state.mode)) {
+    window.history?.replaceState(null, "", "/?mode=tutor");
+    $("#ambient-toggle").click();
+  }
 }
 
 function applyModeUi() {
@@ -78,21 +86,40 @@ function applyModeUi() {
   document.body.classList.toggle("mode-tutor", isChat(state.mode));
 }
 
+function updateFreeRouterNote() {
+  $("#free-router-note").hidden = state.model !== "openrouter/free" || !semanticState?.enabled;
+}
+
 function setModel(model) {
   const select = $("#model-select");
   const option = Array.from(select.options).find((item) => item.value === model);
   if (!option) return false;
   select.value = model;
+  select.title = option.textContent + " · " + model;
   state.model = model;
+  const effort = $("#effort-select");
+  const levels = (option.dataset?.efforts || "low").split(",");
+  let preference;
+  try { preference = localStorage.getItem("ankiagent.effort." + model); } catch { /* optional */ }
+  for (const item of effort.options || []) {
+    item.disabled = item.hidden = !levels.includes(item.value);
+  }
+  state.effort = levels.includes(preference) ? preference : (option.dataset?.defaultEffort || levels[0]);
+  effort.value = state.effort;
+  effort.disabled = state.effort === "auto";
+  effort.title = effort.disabled
+    ? "OpenRouter chooses an available free model. Reasoning varies by model."
+    : "Higher reasoning effort can take longer and cost more";
+  updateFreeRouterNote();
   $("#desktop-model-name").textContent = option.textContent;
-  try { localStorage.setItem(`ankiagent.model.${select.dataset.provider || "groq"}`, model); } catch { /* ignore */ }
+  try { localStorage.setItem(`ankiagent.model.${select.dataset.provider || "openrouter"}`, model); } catch { /* ignore */ }
   return true;
 }
 
 function bindModelPicker() {
   const modelSelect = $("#model-select");
   try {
-    const saved = localStorage.getItem(`ankiagent.model.${modelSelect.dataset.provider || "groq"}`)
+    const saved = localStorage.getItem(`ankiagent.model.${modelSelect.dataset.provider || "openrouter"}`)
       || localStorage.getItem("ankiagent.model");
     if (Array.from(modelSelect.options).some((option) => option.value === saved)) {
       modelSelect.value = saved;
@@ -100,6 +127,10 @@ function bindModelPicker() {
   } catch { /* Model selection still works when storage is unavailable. */ }
   setModel(modelSelect.value);
   modelSelect.addEventListener("change", () => setModel(modelSelect.value));
+  $("#effort-select").addEventListener("change", () => {
+    state.effort = $("#effort-select").value;
+    try { localStorage.setItem("ankiagent.effort." + state.model, state.effort); } catch { /* optional */ }
+  });
   // The native macOS menu calls this same setter. Both controls keep the
   // current conversation and leave any request already in progress alone.
   window.setModel = setModel;
@@ -107,6 +138,8 @@ function bindModelPicker() {
     document.body.classList.add("desktop-mode");
     const setup = $("#setup-settings");
     if (setup) setup.hidden = false;
+    const dialog = $("#ambient-dialog");
+    if (dialog?.open) updateAmbientActions(dialog.dataset.status);
   };
   window.addEventListener("pywebviewready", useNativeMenu);
   if (window.pywebview?.api) useNativeMenu();
@@ -114,9 +147,15 @@ function bindModelPicker() {
 
 function bindUi() {
   bindTutorSettings();
+  bindSemantic();
   bindImageViewer();
   bindModelPicker();
   bindLocalSearch();
+  $("#sidebar-toggle").addEventListener("click", (event) => {
+    const open = $("#sidebar").classList.toggle("expanded");
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  window.addEventListener("pagehide", stopAmbient);
   $("#search-form").addEventListener("submit", (e) => {
     e.preventDefault();
     runCurrent();
@@ -196,7 +235,7 @@ function bindUi() {
     btn.addEventListener("click", () => {
       if (btn.disabled) return;
       if (btn.dataset.mode === state.mode) return;
-      if (isChat(state.mode)) cancelTutorRequest();
+      if (isChat(state.mode)) { stopAmbient(); cancelTutorRequest(); }
       else { cancelSearchRequest(); hideSearchThinking(); }
       state.mode = btn.dataset.mode;
       applyModeUi();
@@ -221,7 +260,7 @@ function bindUi() {
   document.addEventListener("keydown", (e) => {
     // Let the modal handle Escape without hiding the desktop app or clearing
     // search. Other app shortcuts must not steal focus from the viewer.
-    if ($("#image-viewer").open || $("#move-dialog")?.open || $("#tutor-settings-dialog")?.open) return;
+    if (document.querySelector("dialog[open]")) return;
     const active = document.activeElement;
     const inField = active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName);
     if (active?.tagName === "SELECT" && e.key === "Escape") return;
@@ -247,7 +286,7 @@ function bindUi() {
 
   window.addEventListener("focus", () => {
     if (!isChat(state.mode)) loadStats();
-    if ($("#image-viewer").open || $("#move-dialog")?.open || $("#tutor-settings-dialog")?.open) return;
+    if (document.querySelector("dialog[open]")) return;
     if (isChat(state.mode)) {
       const ti = $("#tutor-input");
       if (ti) ti.focus();
@@ -283,9 +322,151 @@ function openCardImage(img) {
   document.body.classList.add("image-viewer-open");
 }
 
+// A setup choice opens a local estimate. Only Build index authorizes embeddings.
+let semanticState = null, semanticPoll = null, semanticRequest = 0;
+
+function useSemantic() {
+  return semanticState?.available && $("#semantic-query").checked && !state.byId;
+}
+
+function semanticUSD(cost) {
+  if (cost > 0 && cost < 0.0001) return "under $0.0001";
+  return "$" + cost.toFixed(cost >= 0.1 || cost === 0 ? 2 : 4);
+}
+
+function renderSemantic(s) {
+  const changed = s.available !== semanticState?.available;
+  semanticState = s;
+  updateFreeRouterNote();
+  const done = s.total - s.remaining;
+  const fmt = n => n.toLocaleString();
+  const name = s.running ? (s.enabled ? "Building" : "Stopping") :
+    !s.enabled ? "Off" : s.error ? "Paused" : s.remaining ? "Update available" : "Ready";
+  const label = "Semantic search · " + name + (s.running && s.total ? " " + Math.floor(100 * done / s.total) + "%" : "");
+  const banner = $("#semantic-banner");
+  banner.hidden = !(s.running || (s.enabled && s.error));
+  banner.textContent = label + " · View details";
+  $("#semantic-open").textContent = $("#search-semantic-open").textContent = label;
+  $("#semantic-deck").textContent = s.deck;
+  $("#semantic-count").textContent = s.size
+    ? name + " · " + fmt(done) + " of " + fmt(s.total) + " notes indexed"
+    : fmt(s.total) + " notes to index";
+  const progress = $("#semantic-progress");
+  progress.hidden = !s.running;
+  progress.max = s.total || 1;
+  progress.value = done;
+  const eta = s.batches < 16 ? "under a minute" :
+    Math.max(1, Math.round(s.batches / 120)) + "–" + Math.ceil(s.batches / 40) + " min";
+  $("#semantic-estimate").textContent = s.remaining
+    ? (s.size ? fmt(s.remaining) + " remaining · " : "") + "Est. " + semanticUSD(s.estimate) + " · " + eta
+    : s.total ? "No new text to embed" : "No indexable text in this deck";
+  $("#semantic-info").textContent = [
+    s.size ? (s.size / 1e6).toFixed(1) + " MB · Embeddings ≈ " + semanticUSD(s.cost) : "",
+    s.updated ? "Last indexed " + new Date(s.updated).toLocaleString() : "",
+    s.skipped ? fmt(s.skipped) + " notes without text skipped" : "",
+    s.shortened ? fmt(s.shortened) + " long notes shortened" : "",
+    s.model + " · $0.02 per million tokens",
+  ].filter(Boolean).join("\n");
+  $("#semantic-alert").textContent = s.error;
+  $("#semantic-auto").checked = s.automatic;
+  $("#semantic-auto").disabled = s.running;
+  $("#semantic-disable").hidden = !s.enabled;
+  $("#semantic-later").textContent = s.enabled ? (s.running ? "Continue studying" : "Done") : "Skip for now";
+  $("#semantic-update").hidden = s.running || (s.enabled && !s.remaining);
+  $("#semantic-update").disabled = !s.total || s.running;
+  $("#semantic-update").textContent = !s.size ? "Build index" : !s.enabled ? "Enable & update" :
+    s.error ? "Resume indexing" : "Update index";
+  $("#semantic-more").hidden = !s.size || s.running;
+  if (changed) updatePlaceholder();
+  clearTimeout(semanticPoll);
+  if (s.running) semanticPoll = setTimeout(() => syncSemantic(), 1500);
+}
+
+async function syncSemantic(action) {
+  const request = ++semanticRequest;
+  clearTimeout(semanticPoll);
+  const buttons = $$("#semantic-dialog button, #semantic-auto");
+  buttons.forEach(b => { b.disabled = true; });
+  $("#semantic-close").disabled = false;
+  try {
+    let data;
+    if (action) {
+      data = await postJson("/api/semantic", {action, token: semanticState.token, automatic: $("#semantic-auto").checked});
+    } else {
+      const response = await fetch("/api/semantic", {cache:"no-store"});
+      data = await response.json();
+      if (!response.ok || !data.token) throw Error(data.error || "Reopen Semantic search to try again.");
+    }
+    if (request !== semanticRequest) return;
+    buttons.forEach(b => { b.disabled = false; });
+    renderSemantic(data);
+    if (action === "update" && data.enabled && !$("#semantic-query").disabled) $("#semantic-query").checked = true;
+    if (action && action !== "automatic") {
+      $("#semantic-more").open = false;
+      if (!isChat(state.mode)) invalidateResults();
+      updatePlaceholder();
+      if (action === "update" && $("#semantic-dialog").dataset.setup === "yes") $("#semantic-dialog").close();
+    }
+  } catch (error) {
+    if (request !== semanticRequest) return;
+    if (semanticState) {
+      buttons.forEach(b => { b.disabled = false; });
+      renderSemantic(semanticState);
+    }
+    $("#semantic-alert").textContent = error.message;
+    $("#semantic-later").disabled = false;
+  }
+}
+
+function openSemantic(setup = false) {
+  const dialog = $("#semantic-dialog");
+  dialog.dataset.setup = setup ? "yes" : "no";
+  $("#semantic-more").open = false;
+  $("#semantic-confirm").hidden = true;
+  dialog.showModal();
+  syncSemantic();
+  return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+}
+
+function bindSemantic() {
+  for (const id of ["semantic-open", "search-semantic-open", "semantic-banner"]) {
+    $("#" + id).addEventListener("click", () => openSemantic());
+  }
+  for (const id of ["semantic-close", "semantic-later"]) {
+    $("#" + id).addEventListener("click", () => $("#semantic-dialog").close());
+  }
+  $("#semantic-query").addEventListener("change", () => {
+    invalidateResults();
+    updatePlaceholder();
+  });
+  $("#semantic-auto").addEventListener("change", () => {
+    if (semanticState?.enabled) syncSemantic("automatic");
+  });
+  for (const action of ["update", "disable"]) {
+    $("#semantic-" + action).addEventListener("click", () => syncSemantic(action));
+  }
+  const confirm = $("#semantic-confirm");
+  for (const action of ["delete", "rebuild"]) {
+    $("#semantic-" + action).addEventListener("click", () => {
+      confirm.hidden = false;
+      confirm.dataset.action = action;
+      $("#semantic-confirm-text").textContent = action === "delete"
+        ? "Delete this deck’s local vectors and cost history? Your Anki cards will stay unchanged."
+        : "Replace all vectors and send the entire deck again for about " + semanticUSD(semanticState.full_cost) + "?";
+      $("#semantic-yes").textContent = action === "delete" ? "Delete index" : "Rebuild index";
+    });
+  }
+  $("#semantic-no").addEventListener("click", () => { confirm.hidden = true; });
+  $("#semantic-yes").addEventListener("click", () => {
+    confirm.hidden = true;
+    return syncSemantic(confirm.dataset.action);
+  });
+}
+
 async function loadStats() {
   try {
     const s = await fetch("/api/stats").then((r) => r.json());
+    if (s.semantic) renderSemantic(s.semantic);
     $("#stats").textContent = `${s.notes.toLocaleString()} notes · ${s.tags.toLocaleString()} tags`;
     const stamp = s.snapshot_at ? new Date(s.snapshot_at).toLocaleString() : "Unknown";
     $("#snapshot").textContent = (s.changed ? "Changes found · " : s.changed === null ? "Offline · " : "") + "Indexed " + stamp;
@@ -580,6 +761,10 @@ async function runSearch(offset = 0, paging = false) {
       res = await postJson("/api/question-ids", {
         ...Object.fromEntries(params), tags: [...state.activeTags], ids, tag_prefix: $("#id-branch").value,
       });
+    } else if (useSemantic() && q) {
+      res = await postJson("/api/hybrid-search", {
+        ...Object.fromEntries(params), tags: [...state.activeTags],
+      });
     } else {
       for (const tag of state.activeTags) params.append("tag", tag);
       res = await fetch("/api/search?" + params).then(r => r.json());
@@ -611,7 +796,7 @@ async function runAssistedSearch(q) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({ q, deck: state.deck, tags: [...state.activeTags], model: state.model, stream: true }),
+      body: JSON.stringify({ q, deck: state.deck, tags: [...state.activeTags], model: state.model, effort: state.effort, stream: true }),
     }).then((response) => readSearchResponse(response, reqId));
     if (reqId !== state.lastReq) return;
     const elapsed = (performance.now() - started).toFixed(0);
@@ -658,7 +843,7 @@ async function runDeepSearch(q, { confirm = false, viaRefine = false } = {}) {
         refinements: state.deepRefinements,
         confirm,
         deck: state.deck,
-        model: state.model,
+        model: state.model, effort: state.effort,
         stream: true,
       }),
     }).then((response) => readSearchResponse(response, reqId));
@@ -803,6 +988,7 @@ function refreshSidebarActive() {
 function updatePlaceholder() {
   const input = $("#q");
   const help = $("#search-mode-help");
+  $("#semantic-query-label").hidden = !semanticState?.available || state.aiAssist || state.deep || state.byId;
   $("#card-state").disabled = state.aiAssist || state.deep;
   if ($("#card-state").disabled) $("#card-state").value = "";
   if (state.byId) {
@@ -815,10 +1001,14 @@ function updatePlaceholder() {
     help.textContent = "Deep search finds possible matches, then AI screens short card excerpts for relevance. More AI calls; may take longer.";
   } else if (state.aiAssist) {
     input.placeholder = "e.g. Find cards about drugs that protect gastric ulcers";
-    help.textContent = "AI assist turns your request into a keyword-and-tag search. It returns matching cards without screening every result.";
+    help.textContent = semanticState?.available
+      ? "AI assist uses keywords, tags and similar concepts. Results are not individually screened."
+      : "AI assist turns your request into a keyword-and-tag search. It returns matching cards without screening every result.";
   } else {
     input.placeholder = "Search your deck…  try: keywords  ·  tag:Topic keyword  ·  \"exact phrase\"";
-    help.textContent = "Keyword search matches words and tags in your deck. No AI call.";
+    help.textContent = useSemantic()
+      ? "Search by meaning and keywords. OpenRouter embeds your query. Quoted phrases and operators stay local."
+      : "Keyword search matches words and tags in your deck. No AI call.";
   }
 }
 
@@ -849,7 +1039,7 @@ function renderResults(res, elapsedMs) {
   const results = res.results || [];
   const total = res.total ?? results.length;
   $("#result-count").textContent = total.toLocaleString() + (total === 1 ? " note" : " notes")
-    + (res.broadened ? " · Broadened to any word" : "");
+    + (res.broadened ? " · Broadened to any word" : "") + (res.semantic ? " · Includes similar notes" : "");
   $("#result-timing").textContent = elapsedMs + " ms";
   const page = $("#page-tools");
   page.hidden = !(total > res.limit);
@@ -1430,17 +1620,55 @@ function renderTutor() {
     <div class="tutor-shell" id="tutor-shell">
       <div class="tutor-main">
         <div class="tutor-toolbar">
-          <span class="tutor-title">${TUTOR_UI.title}</span>
-          <div class="tutor-controls">
+          <div class="tutor-controls tutor-session">
+            <button type="button" id="ambient-toggle" aria-pressed="false">Ambient</button>
+            <output id="tutor-usage" aria-live="off">
+              <strong id="tutor-cost"></strong>
+              <span>Tokens · <span id="tutor-tokens"></span></span>
+            </output>
+          </div>
+          <div class="tutor-controls tutor-actions">
             <label for="tutor-text-size">Text size</label>
             <select id="tutor-text-size">
               <option value="0.75">Small</option><option value="1">Default</option>
               <option value="1.25">Large</option><option value="1.5">Extra large</option>
             </select>
             <button type="button" id="tutor-open-settings">Settings</button>
+            <button type="button" id="ambient-prompt-toggle" aria-expanded="false" aria-controls="tutor-messages" hidden>Show prompt</button>
             <button type="button" id="tutor-clear-chat">Clear chat</button>
           </div>
         </div>
+        <dialog id="ambient-dialog" class="tutor-settings-dialog" aria-labelledby="ambient-title">
+          <div class="tutor-settings-heading">
+            <h2 id="ambient-title">Ambient Tutor</h2>
+            <button type="button" id="ambient-close">Not now</button>
+          </div>
+          <p class="ambient-intro">Tutor prepares an explanation as each card appears in Anki. Flip the card to reveal it.</p>
+          <div class="ambient-connection" role="status" aria-live="polite" aria-atomic="true">
+            <strong id="ambient-status"></strong>
+            <p id="ambient-instructions"></p>
+          </div>
+          <p class="muted" id="ambient-install-status" role="status" hidden></p>
+          <div id="ambient-session" hidden>
+            <p id="ambient-scope"></p>
+            <p class="muted">Starting sends card text to your selected provider automatically.
+              <span id="ambient-cost-note"></span> Ambient chats stay out of saved history.
+              Click Stop Ambient to end the session.</p>
+          </div>
+          <div class="tutor-settings-actions">
+            <a id="ambient-download" href="/api/ambient/addon" download hidden>Download add-on</a>
+            <button type="button" id="ambient-install" hidden>Install in Anki…</button>
+            <button type="button" id="ambient-open" hidden>Open Anki</button>
+            <button type="button" id="ambient-retry" hidden>Check again</button>
+            <button type="button" id="ambient-start" hidden disabled>Start Ambient</button>
+          </div>
+          <details id="ambient-help" hidden>
+            <summary>Having trouble connecting?</summary>
+            <p class="muted">In Anki, open Tools → Add-ons. If Anki Agent Ambient Tutor is listed, make sure it’s enabled and restart Anki.</p>
+            <p class="muted">If it’s missing, choose Install from file and select AnkiAgentAmbient.ankiaddon.</p>
+            <button type="button" id="ambient-reveal" hidden>Show add-on in Finder</button>
+          </details>
+        </dialog>
         <div class="tutor-messages" id="tutor-messages"></div>
         <form class="tutor-composer" id="tutor-composer" autocomplete="off">
           <div class="tutor-composer-box">
@@ -1453,6 +1681,7 @@ function renderTutor() {
       </div>
       <aside class="tutor-sources-rail" id="tutor-sources-rail" hidden>
         <div class="tutor-sources-head">Sources</div>
+        <button id="sources-toggle" type="button" aria-controls="tutor-sources-list" aria-expanded="false">Sources</button>
         <div class="tutor-sources-list" id="tutor-sources-list"></div>
       </aside>
     </div>
@@ -1482,10 +1711,268 @@ function renderTutor() {
 
   renderTutorMessages();
   $("#tutor-clear-chat").addEventListener("click", () => resetTutor());
+  $("#ambient-prompt-toggle").addEventListener("click", () => {
+    if (!ambient?.revealed) return;
+    ambient.showPrompt = !ambient.showPrompt;
+    renderTutorMessages();
+    if (ambient.showPrompt) $("#tutor-messages").scrollTop = 0;
+  });
   $("#tutor-open-settings").addEventListener("click", openTutorSettings);
+  $("#sources-toggle").addEventListener("click", (event) => {
+    setSourcesExpanded(event.currentTarget.getAttribute("aria-expanded") !== "true");
+  });
+  bindAmbient();
   applyTutorTextScale(readTutorTextScale());
   $("#tutor-text-size").addEventListener("change", (event) => setTutorTextScale(event.target.value));
   input.focus();
+}
+
+// Ambient is a temporary conversation per presentation of a card. Keep the
+// normal chat and draft aside so neither is sent to the model or overwritten.
+let ambient = null;
+const AMBIENT_UNDO_LIMIT = 3;
+
+function addUsage(previous, current) {
+  const number = n => Number.isFinite(n) && n >= 0 ? n : 0;
+  return {
+    input_tokens: number(previous?.input_tokens) + number(current.input_tokens),
+    output_tokens: number(previous?.output_tokens) + number(current.output_tokens),
+    cost_usd: number(previous?.cost_usd) + number(current.cost_usd),
+    estimated: !!(previous?.estimated || current.estimated),
+    unpriced: !!(previous?.unpriced || current.unpriced),
+  };
+}
+
+function renderTutorUsage() {
+  const display = $("#tutor-usage");
+  if (!display) return;
+  const usage = (ambient || state).tutorUsage;
+  const cost = usage?.cost_usd || 0;
+  const amount = cost > 0 && cost < .0001 ? "<$0.0001" : "$" + cost.toFixed(cost < 1 ? 4 : 2);
+  const input = (usage?.input_tokens || 0).toLocaleString("en-US");
+  const output = (usage?.output_tokens || 0).toLocaleString("en-US");
+  $("#tutor-cost").textContent = usage?.unpriced ? "Cost unavailable" : "Est. " + amount;
+  $("#tutor-tokens").textContent = (usage?.estimated ? "≈ " : "") + input + " in · " + output + " out";
+  display.title = (ambient ? "Ambient session" : "Tutor chat") +
+    " · " + input + " input tokens · " + output + " output tokens. " +
+    (usage?.estimated ? "Includes estimated token counts for unfinished or unreported calls. " : "") +
+    (usage?.unpriced ? "Pricing unavailable for this model." : "Estimated USD using provider cost or model rates, including tool rounds and retries.");
+  display.setAttribute("aria-label", $("#tutor-cost").textContent + ". " + display.title);
+}
+
+function updateAmbientActions(status) {
+  const api = window.pywebview?.api;
+  const missing = status === "missing" || status === "confirm";
+  const ready = status === "connected";
+  const installed = status === "installed" || status === "disabled";
+  $("#ambient-install").hidden = !missing || !api?.open_ambient_addon;
+  $("#ambient-install").textContent = status === "confirm" ? "Reopen installer…" : "Install in Anki…";
+  $("#ambient-download").hidden = !missing || !!api?.open_ambient_addon;
+  $("#ambient-open").hidden = !installed || !api?.open_anki;
+  $("#ambient-retry").hidden = status !== "error";
+  $("#ambient-session").hidden = !ready;
+  $("#ambient-start").hidden = $("#ambient-start").disabled = !ready;
+  $("#ambient-help").hidden = !missing && !installed;
+  $("#ambient-reveal").hidden = !api?.reveal_ambient_addon;
+}
+
+function bindAmbient() {
+  const dialog = $("#ambient-dialog");
+  const feedback = $("#ambient-install-status");
+  let timer, generation = 0;
+  const steps = {
+    checking: ["Checking for Anki…", "Looking for the Ambient Tutor add-on on this computer."],
+    missing: ["Install the Anki add-on", "The included add-on tells Tutor when you change or flip cards. Open it in Anki and confirm the installation."],
+    confirm: ["Confirm in Anki", "Select your profile if asked, then approve the add-on. Keep this window open while we check for it."],
+    installed: ["Add-on installed", "If Anki is open, quit it completely with ⌘Q. Then open Anki and select your profile. We’ll check the connection automatically."],
+    disabled: ["Enable the add-on", "In Anki, go to Tools → Add-ons. Enable Anki Agent Ambient Tutor, then quit and reopen Anki."],
+    connected: ["Connected to Anki", "Start Ambient, then review a card in Anki. Press Space or click Show Answer to see your explanation."],
+    no_cards: ["No review cards found", "Sync your cards in Anki. Choose a deck with cards in Setup or use Refresh deck in Search."],
+    unsupported: ["Live review unavailable", "Use a local Anki profile on Mac or Linux. You can still use Search and Tutor."],
+    error: ["Couldn’t check the connection", "Keep Anki Agent open and try again. You can return to Ambient from Tutor at any time."],
+  };
+  function showStep(status) {
+    if (dialog.dataset.status === status) return;
+    dialog.dataset.status = status;
+    const [title, detail] = steps[status];
+    $("#ambient-status").textContent = title;
+    $("#ambient-instructions").textContent = detail;
+    feedback.hidden = true;
+    if (status === "connected") {
+      const deck = state.deck || $("#deck-name").textContent || "All decks";
+      const model = $("#desktop-model-name").textContent || state.model;
+      $("#ambient-scope").textContent = [deck, model].filter(Boolean).join(" · ");
+      $("#ambient-cost-note").textContent = state.model === "openrouter/free"
+        ? "Chat is free and subject to rate limits. Optional semantic searches can use credits."
+        : "Each card can use API credits, even if you skip it.";
+    }
+    updateAmbientActions(status);
+  }
+  function cancelChecks() {
+    ++generation;
+    clearTimeout(timer);
+  }
+  async function check() {
+    const current = generation;
+    let status;
+    try {
+      const response = await fetch("/api/ambient/status", {cache: "no-store"});
+      if (!response.ok) throw new Error();
+      status = (await response.json()).status;
+      if (!Object.hasOwn(steps, status)) status = "error";
+    } catch {
+      status = "error";
+    }
+    if (!dialog.open || current !== generation || !dialog.isConnected) return;
+    if (status === "missing" && dialog.dataset.status === "confirm") status = "confirm";
+    showStep(status);
+    if (["missing", "confirm", "installed", "disabled"].includes(status)) {
+      timer = setTimeout(check, 2000);
+    }
+  }
+  $("#ambient-toggle").addEventListener("click", () => {
+    if (ambient) return stopAmbient();
+    cancelChecks();
+    $("#ambient-help").open = false;
+    showStep("checking");
+    dialog.showModal();
+    return check();
+  });
+  dialog.addEventListener("close", cancelChecks);
+  $("#ambient-close").addEventListener("click", () => dialog.close());
+  $("#ambient-retry").addEventListener("click", () => { showStep("checking"); return check(); });
+  function nativeAction(id, action, failure) {
+    const button = $(id);
+    button.addEventListener("click", async () => {
+      const current = generation;
+      button.disabled = true;
+      try {
+        await window.pywebview.api[action]();
+        if (dialog.open && current === generation && action === "open_ambient_addon"
+            && dialog.dataset.status === "missing") showStep("confirm");
+      } catch {
+        if (dialog.open && current === generation) {
+          feedback.hidden = false;
+          feedback.textContent = failure;
+          $("#ambient-help").open = true;
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  nativeAction("#ambient-install", "open_ambient_addon", "Couldn’t open Anki. Make sure Anki is installed, or install from Finder below.");
+  nativeAction("#ambient-open", "open_anki", "Open Anki from Applications and select your profile.");
+  nativeAction("#ambient-reveal", "reveal_ambient_addon", "Couldn’t show the file. Try reopening Anki Agent.");
+  $("#ambient-start").addEventListener("click", () => {
+    if (!dialog.open || dialog.dataset.status !== "connected") return;
+    dialog.close();
+    startAmbient();
+  });
+}
+
+function startAmbient() {
+  if (ambient || !isChat(state.mode) || state.tutorPending) return;
+  const stream = new EventSource("/api/ambient/events?" + new URLSearchParams({deck: state.deck}));
+  const input = $("#tutor-input");
+  ambient = { stream, savedMessages: state.tutorMessages, draft: input.value, phase: "connecting",
+    tutorUsage: null, showPrompt: false, card: null, recent: new Map() };
+  state.tutorMessages = [];
+  input.value = "";
+  $("#ambient-toggle").textContent = "Stop Ambient";
+  $("#ambient-toggle").setAttribute("aria-pressed", "true");
+  $("#tutor-clear-chat").hidden = true;
+  renderTutorMessages();
+  stream.onmessage = ({data}) => {
+    if (ambient?.stream === stream) handleReviewEvent(JSON.parse(data));
+  };
+  stream.onerror = () => {
+    if (ambient?.stream === stream) handleReviewEvent({phase: "disconnected"});
+  };
+}
+
+function stopAmbient() {
+  if (!ambient) return;
+  ambient.stream.close();
+  cancelTutorRequest();
+  $("#image-viewer").close();
+  state.tutorMessages = ambient.savedMessages;
+  const input = $("#tutor-input");
+  input.value = ambient.draft;
+  ambient = null;
+  $("#ambient-toggle").textContent = "Ambient";
+  $("#ambient-toggle").setAttribute("aria-pressed", "false");
+  $("#tutor-clear-chat").hidden = false;
+  $("#tutor-composer").hidden = false;
+  autoGrow(input);
+  renderTutorMessages();
+}
+
+// Anki assigns a new review token on undo. Match the actual card and its
+// generation inputs instead. Only completed first turns live in this session.
+function switchAmbientCard(key) {
+  const {card, recent} = ambient;
+  if (card?.messages) recent.set(card.key, card.messages);
+  const restored = recent.get(key);
+  recent.delete(key); // The active card does not use one of the three undo slots.
+  if (recent.size > AMBIENT_UNDO_LIMIT) recent.delete(recent.keys().next().value);
+  ambient.card = key ? {key, messages: restored} : null;
+  state.tutorMessages = restored ? restored.slice() : [];
+}
+
+function handleReviewEvent({phase, review, text, cardId}) {
+  if (!ambient) return;
+  if (phase === "setup") return stopAmbient();
+  if (phase === "unsupported") ambient.stream.close();
+  const card = phase === "question" || phase === "answer";
+  if (card && (!review || !text || !cardId)) return;
+  // Enabling on the back is valid. A late flip for an older card must
+  // never unlock the current explanation.
+  if (phase === "answer" && ambient.review && review !== ambient.review) return;
+  if (ambient.phase === phase && ambient.review === review) return;
+  const changed = review !== ambient.review;
+  ambient.phase = phase;
+  ambient.review = review;
+  ambient.revealed = phase === "answer";
+  if (changed) {
+    ambient.showPrompt = false;
+    cancelTutorRequest();
+    $("#image-viewer").close();
+    switchAmbientCard(card ? JSON.stringify([cardId, text, state.deck, state.model, state.effort]) : null);
+    $("#tutor-input").value = "";
+  }
+  if (ambient.revealed) {
+    $("#tutor-composer").hidden = false;
+    autoGrow($("#tutor-input"));
+  }
+  if (changed && card && !ambient.card.messages) return requestTutor(text, cardId);
+  renderTutorMessages();
+}
+
+function renderAmbientWaiting(list) {
+  // Keep even intermediate text, search traces and source images out of
+  // the DOM until the corresponding answer-side event arrives.
+  $("#tutor-composer").hidden = true;
+  $("#tutor-shell").classList.remove("has-sources");
+  setSourcesExpanded(false);
+  $("#tutor-sources-rail").hidden = true;
+  $("#tutor-sources-list").innerHTML = "";
+  const states = {
+    connecting: ["Connecting to Anki…", ""],
+    disconnected: ["Waiting for Anki", "Open Anki with the Ambient Tutor add-on enabled. If you just installed it, restart Anki."],
+    idle: ["Connected to Anki", "Start reviewing to get an explanation with each answer."],
+    unsupported: ["Live review unavailable", "Choose an Anki profile on Mac or Linux."],
+    profile: ["Different Anki profile", "Open the profile you selected in Setup."],
+    outside: ["Outside the selected deck", "Review a card in the selected deck or change your deck selection."],
+    missing: ["Card missing from the index", "Use Refresh deck in Search, then start Ambient again."],
+    empty: ["No card text", "Tutor needs text to explain this card. Continue reviewing in Anki."],
+    question: ["Flip the card in Anki", state.tutorPending ? "Preparing your explanation…" : "Your response is ready."],
+  };
+  const [title, detail] = states[ambient.phase] || states.disconnected;
+  list.innerHTML = `<div class="tutor-empty" role="status">
+    <div class="tutor-empty-title">${title}</div>
+    <div class="tutor-empty-sub">${detail}</div>
+  </div>`;
 }
 
 const TUTOR_TEXT_SCALES = [0.75, 1, 1.25, 1.5];
@@ -1503,8 +1990,8 @@ function persistChatHistory() {
     if (readClearChatOnClose()) {
       localStorage.removeItem(CHAT_HISTORY_KEY);
     } else {
-      const tutor = state.tutorMessages.map(savedTutorMessage);
-      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify({ tutor }));
+      const tutor = (ambient?.savedMessages ?? state.tutorMessages).map(savedTutorMessage);
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify({ tutor, usage: state.tutorUsage || undefined }));
     }
     return true;
   } catch {
@@ -1525,6 +2012,7 @@ function restoreChatHistory() {
       state.tutorMessages = saved.tutor.filter(m => m &&
         ["user", "assistant"].includes(m.role) && typeof m.content === "string")
         .map(savedTutorMessage);
+      state.tutorUsage = saved.usage ? addUsage(null, saved.usage) : null;
     }
   } catch { /* Ignore a damaged history file; the current chat stays usable. */ }
 }
@@ -1541,6 +2029,9 @@ function setClearChatOnClose(enabled) {
 }
 
 function handleChatWindowClose() {
+  const setup = $("#ambient-dialog");
+  if (setup?.open) setup.close();
+  stopAmbient();
   if (readClearChatOnClose()) resetTutor();
   else {
     if (state.tutorPending) stopTutor();
@@ -1575,12 +2066,26 @@ function setTutorTextScale(raw) {
 
 let tutorSettingsRequest = 0;
 let tutorPromptDefaults = null;
+let promptMode = "tutor";
+let promptDrafts = {};
+
+function promptEndpoint() {
+  return promptMode === "ambient" ? "/api/tutor/settings?mode=ambient" : "/api/tutor/settings";
+}
+
+function promptFields() {
+  return {system_prompt: $("#tutor-system-prompt").value, first_turn_format: $("#tutor-first-turn").value};
+}
 
 function bindTutorSettings() {
   window.openTutorSettings = openTutorSettings;
   $("#tutor-settings-close").addEventListener("click", () => $("#tutor-settings-dialog").close());
   $("#tutor-settings-size").addEventListener("change", (event) => setTutorTextScale(event.target.value));
   $("#clear-chat-on-close").addEventListener("change", (event) => setClearChatOnClose(event.target.checked));
+  $("#tutor-prompt-mode").addEventListener("change", (event) => {
+    if (tutorPromptDefaults) promptDrafts[promptMode] = promptFields();
+    return loadTutorPrompts(event.target.value);
+  });
   $("#tutor-prompt-reset").addEventListener("click", () => {
     if (!tutorPromptDefaults) return;
     $("#tutor-system-prompt").value = tutorPromptDefaults.system_prompt;
@@ -1595,22 +2100,35 @@ async function openTutorSettings() {
   if (dialog.open) return;
   dialog.showModal();
   applyTutorTextScale(readTutorTextScale());
+  $("#tutor-prompt-mode").disabled = false;
   $("#clear-chat-on-close").checked = readClearChatOnClose();
   $("#chat-history-status").textContent = "";
+  promptDrafts = {};
+  return loadTutorPrompts(ambient ? "ambient" : "tutor");
+}
+
+async function loadTutorPrompts(mode) {
+  const dialog = $("#tutor-settings-dialog");
+  promptMode = mode;
+  $("#tutor-prompt-mode").value = mode;
+  $("#tutor-prompt-help").textContent = mode === "ambient"
+    ? "Applies to Ambient cards and follow-ups. Expand First-reply instructions below to edit the sections shown on each new card."
+    : "Applies to regular Tutor chats. Ambient Tutor has separate instructions.";
   const request = ++tutorSettingsRequest;
   tutorPromptDefaults = null;
   $("#tutor-prompt-fields").disabled = true;
   $("#tutor-system-prompt").value = "";
   $("#tutor-first-turn").value = "";
-  $("#tutor-settings-status").textContent = "Loading Tutor instructions…";
+  $("#tutor-settings-status").textContent = "Loading instructions…";
   try {
-    const response = await fetch("/api/tutor/settings", {cache: "no-store"});
+    const response = await fetch(promptEndpoint(), {cache: "no-store"});
     const data = await response.json();
     if (request !== tutorSettingsRequest || !dialog.open) return;
     if (!response.ok) throw new Error(data.error || "Couldn't load Tutor settings. Close and reopen to try again.");
     tutorPromptDefaults = data.defaults;
-    $("#tutor-system-prompt").value = data.settings.system_prompt;
-    $("#tutor-first-turn").value = data.settings.first_turn_format;
+    const values = promptDrafts[mode] || data.settings;
+    $("#tutor-system-prompt").value = values.system_prompt;
+    $("#tutor-first-turn").value = values.first_turn_format;
     $("#tutor-prompt-fields").disabled = false;
     $("#tutor-settings-status").textContent = "";
   } catch (error) {
@@ -1621,23 +2139,33 @@ async function openTutorSettings() {
 async function saveTutorSettings(event) {
   event.preventDefault();
   const request = ++tutorSettingsRequest;
+  const mode = promptMode;
   const dialog = $("#tutor-settings-dialog");
+  $("#tutor-prompt-mode").disabled = true;
   $("#tutor-prompt-fields").disabled = true;
   $("#tutor-settings-status").textContent = "Saving instructions…";
   try {
-    const response = await fetch("/api/tutor/settings", {
+    const response = await fetch(promptEndpoint(), {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({system_prompt: $("#tutor-system-prompt").value,
-        first_turn_format: $("#tutor-first-turn").value}),
+      body: JSON.stringify(promptFields()),
     });
     const data = await response.json();
+    if (response.ok && mode === "ambient" && ambient) {
+      ambient.recent.clear();
+      ambient.card = null; // An in-flight reply still belongs to the old prompt.
+    }
     if (request !== tutorSettingsRequest || !dialog.open) return;
     if (!response.ok) throw new Error(data.error || "Couldn't save Tutor settings. Please try again.");
-    $("#tutor-settings-status").textContent = "Saved. Your next Tutor message will use these instructions.";
+    $("#tutor-settings-status").textContent = promptMode === "ambient"
+      ? "Saved for Ambient Tutor. Changes apply to the next card or follow-up."
+      : "Saved for Tutor. Changes apply to the next message.";
   } catch (error) {
     if (request === tutorSettingsRequest && dialog.open) $("#tutor-settings-status").textContent = error.message;
   } finally {
-    if (request === tutorSettingsRequest && dialog.open) $("#tutor-prompt-fields").disabled = false;
+    if (request === tutorSettingsRequest) {
+      $("#tutor-prompt-mode").disabled = false;
+      $("#tutor-prompt-fields").disabled = false;
+    }
   }
 }
 
@@ -1652,6 +2180,8 @@ const SEND_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="
 const STOP_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>`;
 
 function updateComposerButton() {
+  const toggle = $("#ambient-toggle");
+  if (toggle) toggle.disabled = !ambient && state.tutorPending;
   const btn = $("#tutor-send");
   if (!btn) return;
   const stopping = state.tutorPending;
@@ -1666,6 +2196,12 @@ function updateComposerButton() {
   btn.disabled = !stopping && !$("#tutor-input")?.value.trim();
 }
 
+function visibleTutorText(content) {
+  return content.replace(
+    /^\s*(?:#{1,6}\s*)?[*_ ]*(?:high[ -]yield(?: points?)?|key takeaways?)[*_ ]*(?:[:–—-][*_ ]*|\r?\n|$)\s*/i, ""
+  );
+}
+
 // Stop the in-flight reply and keep whatever streamed so far.
 function stopTutor() {
   if (!state.tutorPending) return;
@@ -1676,7 +2212,7 @@ function stopTutor() {
     debug.streaming = false;
     if (!debug.total_ms && live.startedAt) debug.total_ms = Date.now() - live.startedAt;
   }
-  const partial = (live?.content || "").trim();
+  const partial = visibleTutorText(live?.content || "").trim();
   state.tutorMessages.push({
     role: "assistant",
     content: partial,
@@ -1701,9 +2237,11 @@ function cancelTutorRequest() {
 }
 
 function resetTutor() {
+  stopAmbient();
   cancelTutorRequest();
   $("#image-viewer").close();
   state.tutorMessages = [];
+  state.tutorUsage = null;
   persistChatHistory();
   if (isChat(state.mode)) {
     renderTutorMessages();
@@ -1717,9 +2255,18 @@ function resetTutor() {
 }
 
 function renderTutorMessages() {
-  persistChatHistory();
+  if (!ambient) persistChatHistory();
   const list = $("#tutor-messages");
   if (!list) return;
+  renderTutorUsage();
+  const prompt = $("#ambient-prompt-toggle");
+  prompt.hidden = !ambient?.revealed;
+  prompt.textContent = ambient?.showPrompt ? "Hide prompt" : "Show prompt";
+  prompt.setAttribute("aria-expanded", String(!!ambient?.showPrompt));
+  if (ambient && !ambient.revealed) {
+    renderAmbientWaiting(list);
+    return;
+  }
   const previousScroll = list.scrollTop;
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const thinkingScroll = new Map(Array.from(list.querySelectorAll(".tutor-thinking-body"),
@@ -1740,13 +2287,14 @@ function renderTutorMessages() {
   const parts = [];
   const lastIdx = state.tutorMessages.length - 1;
   for (let i = 0; i < state.tutorMessages.length; i++) {
+    if (i === 0 && ambient && !ambient.showPrompt) continue;
     const m = state.tutorMessages[i];
     const isLatest = !state.tutorPending && i === lastIdx;
     parts.push(renderTutorBubble(m.role, m.content, isLatest, m.sources, m.debug, m.thinkingOpen, i, false, m.stopped));
   }
   if (state.tutorPending) {
     const live = state.tutorLive;
-    parts.push(renderTutorBubble("assistant", live?.content || "", true, [],
+    parts.push(renderTutorBubble("assistant", visibleTutorText(live?.content || ""), true, [],
       live?.debug, live?.thinkingOpen, state.tutorMessages.length, true));
   }
   list.innerHTML = parts.join("");
@@ -1846,13 +2394,15 @@ function renderTutorThinkingBody(debug) {
 }
 
 function renderTutorProgress() {
+  if (ambient && !ambient.revealed) return;
   const live = state.tutorLive;
   const list = $("#tutor-messages");
   const bubble = list?.querySelector("[data-tutor-live] .tutor-bubble");
   if (!live || !bubble) return;
   const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   // Keep the disclosure and its focus stable while updating only its contents.
-  bubble.querySelector(".tutor-stream-answer").textContent = live.content;
+  // A saved prompt can still ask for the old heading. Hide it while streaming too.
+  bubble.querySelector(".tutor-stream-answer").textContent = visibleTutorText(live.content);
   bubble.querySelector(".tutor-thinking-meta").textContent = tutorThinkingMeta(live.debug);
   const body = bubble.querySelector(".tutor-thinking-body");
   const scroll = body.scrollTop;
@@ -1867,9 +2417,14 @@ function renderTutorProgress() {
 // raw [N] brackets). <ref> per ref.
 function protectCitations(md, sources) {
   const validRefs = new Set((sources || []).map((s) => String(s.ref)));
+  // Only placeholders created here may become clickable source links.
+  md = md.replace(/[]/g, "");
   if (!validRefs.size) return md;
-  return md.replace(/\[(\d+)\]/g, (m, n) =>
-    validRefs.has(n) ? `${n}` : m
+  return md.replace(/\[[ \t]*(\d+(?:[ \t]*,[ \t]*\d+)*)[ \t]*\]/g, (_, group) =>
+    group.split(",").map((ref) => {
+      const n = ref.trim();
+      return validRefs.has(n) ? "" + n + "" : "[" + n + "]";
+    }).join("")
   );
 }
 
@@ -1903,12 +2458,18 @@ function wireTutorCitations(scope) {
       e.preventDefault();
       const card = $(`#tutor-sources-list [data-source-ref="${a.dataset.ref}"]`);
       if (!card) return;
+      setSourcesExpanded(true);
       card.scrollIntoView({ behavior: "smooth", block: "center" });
       card.classList.remove("flash");
       void card.offsetWidth;   // restart animation
       card.classList.add("flash");
     });
   });
+}
+
+function setSourcesExpanded(expanded) {
+  $("#tutor-shell").classList.toggle("sources-expanded", expanded);
+  $("#sources-toggle").setAttribute("aria-expanded", String(expanded));
 }
 
 // The sources rail shows the cards behind the most recent answer. Hidden
@@ -1929,6 +2490,7 @@ function renderTutorSources() {
   }
 
   if (!latest?.sources?.length) {
+    setSourcesExpanded(false);
     shell.classList.remove("has-sources");
     rail.hidden = true;
     listEl.innerHTML = "";
@@ -2024,14 +2586,23 @@ function applyTutorEvent(event) {
 }
 
 async function submitTutor() {
-  if (state.tutorPending) return;
+  if (state.tutorPending || (ambient && !ambient.revealed)) return;
   const input = $("#tutor-input");
   if (!input) return;
   const text = input.value.trim();
   if (!text) return;
-  state.tutorMessages.push({ role: "user", content: text });
   input.value = "";
   autoGrow(input);
+  return requestTutor(text);
+}
+
+async function requestTutor(text, ambientCardId) {
+  // Events report the entire current turn. Replace its estimate instead of
+  // adding each snapshot, including when the final provider counts arrive.
+  const session = ambient || state;
+  const card = ambientCardId && ambient?.card;
+  const previousUsage = session.tutorUsage;
+  state.tutorMessages.push({ role: "user", content: text });
   state.tutorPending = true;
   state.tutorLive = {content: "", thinkingOpen: false, startedAt: Date.now(), debug: {
     model: state.model, streaming: true, thinking: [], response_retries: 0,
@@ -2044,6 +2615,11 @@ async function submitTutor() {
   let renderTimer = null;
   const renderProgress = (event) => {
     if (reqId !== state.lastReq || state.mode !== "tutor") return;
+    if (event.event === "usage") {
+      session.tutorUsage = addUsage(previousUsage, event.usage);
+      renderTutorUsage();
+      return;
+    }
     applyTutorEvent(event);
     if (renderTimer === null) renderTimer = setTimeout(() => {
       renderTimer = null;
@@ -2060,12 +2636,14 @@ async function submitTutor() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({ messages, deck: state.deck, model: state.model, stream: true }),
+      body: JSON.stringify({ messages, deck: state.deck, model: state.model, effort: state.effort, stream: true,
+        ambient_card_id: ambientCardId, ambient: ambient && !ambientCardId ? true : undefined }),
     });
     const data = res.headers?.get("content-type")?.includes("text/event-stream")
       ? await readTutorStream(res, renderProgress) : await res.json();
     if (reqId !== state.lastReq || state.mode !== "tutor") return;
     clearTimeout(renderTimer);
+    if (data.debug?.usage) session.tutorUsage = addUsage(previousUsage, data.debug.usage);
     state.tutorPending = false;
     const thinkingOpen = state.tutorLive?.thinkingOpen;
     const liveDebug = state.tutorLive?.debug;
@@ -2088,9 +2666,10 @@ async function submitTutor() {
         debug: data.debug,
         thinkingOpen,
       });
+      if (card && data.answer?.trim()) card.messages = state.tutorMessages.slice();
     }
     renderTutorMessages();
-    input.focus();
+    if (!ambientCardId) $("#tutor-input")?.focus();
   } catch (e) {
     if (reqId !== state.lastReq || state.mode !== "tutor" || e.name === "AbortError") return;
     state.tutorPending = false;
@@ -2179,6 +2758,7 @@ function renderNote(note, opts = {}) {
   const tagChips = renderTags(note.tags || []);
   const score = opts.hideScore
     ? ""
+    : note.semantic_only ? "Similar meaning" : note.match_by_meaning ? "Keyword + meaning"
     : (note.llm_score != null
         ? `llm ${Number(note.llm_score).toFixed(1)}`
         : (note.score ? `bm25 ${note.score.toFixed(2)}` : ""));

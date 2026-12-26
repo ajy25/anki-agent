@@ -24,25 +24,27 @@ def response(content="", reasoning=None, tools=()):
 
 class ThinkingTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(llm.search, "fast_search", return_value=[]))
         for patcher in (
-            patch.dict(os.environ, {"LLM_PROVIDER": "groq", "LLM_MODEL": "openai/gpt-oss-120b"}),
+            patch.dict(os.environ, {"LLM_PROVIDER": "openrouter", "LLM_MODEL": "openai/gpt-6-luna"}),
             patch.object(llm.time, "sleep"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def test_model_specific_output_options(self):
-        self.assertEqual(llm_client.reasoning_output_kwargs("openai/gpt-oss-120b"), {"include_reasoning": True})
-        self.assertEqual(llm_client.reasoning_output_kwargs("qwen/qwen3.8-27b"), {"reasoning_format": "parsed"})
-        self.assertEqual(llm_client.reasoning_output_kwargs("custom"), {})
-        with patch.dict(os.environ, {"LLM_PROVIDER": "openai"}):
-            self.assertEqual(llm_client.reasoning_output_kwargs("openai/gpt-oss-120b"), {})
+        for model in llm_client.OPENROUTER_MODELS:
+            options = llm_client.reasoning_kwargs(model)
+            if model == llm_client.FREE_ROUTER:
+                self.assertEqual(options, {})
+            else:
+                self.assertIn("reasoning", options["extra_body"])
 
     def test_api_returns_reasoning_and_tools_in_order_without_replaying_reasoning(self):
         tool = SimpleNamespace(id="search", function=SimpleNamespace(
             name="search_deck", arguments='{"query":"sucralfate"}',
         ))
-        for model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+        for model in ("openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1214"):
             with self.subTest(model=model):
                 outputs = iter([
                     response(reasoning="I should search for the mechanism.", tools=[tool]),
@@ -70,7 +72,7 @@ class ThinkingTests(unittest.TestCase):
                     for message in request["messages"]:
                         self.assertNotIn("reasoning", message)
                         self.assertNotIn("I should search", message.get("content", ""))
-                    for key, value in llm_client.reasoning_output_kwargs(model).items():
+                    for key, value in llm_client.reasoning_kwargs(model).items():
                         self.assertEqual(request[key], value)
 
     def test_forced_finalization_captures_reasoning_separately(self):
@@ -82,20 +84,21 @@ class ThinkingTests(unittest.TestCase):
             )
         self.assertEqual(answer, "Final answer.")
         self.assertTrue(debug["forced_finalize"])
-        self.assertEqual(debug["thinking"][0]["text"], "Final reasoning.")
-        self.assertTrue(create.call_args.kwargs["include_reasoning"])
+        self.assertEqual(debug["thinking"][-1]["text"], "Final reasoning.")
+        self.assertIn("reasoning", create.call_args.kwargs["extra_body"])
 
     def test_retry_activity_retains_reasoning_from_each_attempt(self):
         create = Mock(side_effect=[
             response(reasoning="First attempt reasoning."),
+            response(tools=[SimpleNamespace(id="search", function=SimpleNamespace(name="search_deck", arguments='{"query":"test"}'))]),
             response("Recovered answer.", reasoning="Second attempt reasoning."),
         ])
         fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(llm, "get_client", return_value=fake), self.assertLogs("ankiagent.llm", level="WARNING"):
             answer, _, debug = llm.tutor_chat([{ "role": "user", "content": "Explain sucralfate"}])
         self.assertEqual(answer, "Recovered answer.")
-        self.assertEqual([s["type"] for s in debug["thinking"]], ["reasoning", "retry", "reasoning"])
-        self.assertEqual([s["attempt"] for s in debug["thinking"]], [1, 1, 2])
+        self.assertEqual([s["type"] for s in debug["thinking"]], ["reasoning", "retry", "tool", "reasoning"])
+        self.assertEqual([s["attempt"] for s in debug["thinking"]], [1, 1, 2, 2])
 
     def test_missing_reasoning_does_not_invent_text(self):
         create = Mock(return_value=response("Answer."))
@@ -103,7 +106,7 @@ class ThinkingTests(unittest.TestCase):
         with patch.object(llm, "get_client", return_value=fake):
             answer, _, debug = llm.tutor_chat([{ "role": "user", "content": "Explain sucralfate"}])
         self.assertEqual(answer, "Answer.")
-        self.assertEqual(debug["thinking"], [])
+        self.assertEqual([s["type"] for s in debug["thinking"]], ["tool"])
 
 
 if __name__ == "__main__":

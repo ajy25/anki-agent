@@ -5,7 +5,7 @@ Anki Agent offers **two independent products**. Sync Anki on your computer, then
 | Product | Where you study | Get started |
 | --- | --- | --- |
 | **Anki Agent MCP** | In your own AI assistant. Search cards, check progress and build decks from lecture notes. | [Install with an assistant](#install-with-an-assistant) |
-| **Anki Agent Desktop** | In a Mac app. Browse search results and ask a tutor that cites your cards. | [Download for Mac](https://ajy25.github.io/anki-agent/#download) |
+| **Anki Agent Desktop** | In a Mac app. Browse search results and ask a tutor that cites your cards. | [Download for Mac](https://ajy25.github.io/anki-agent/#download) · [Install with an assistant](#install-desktop-with-an-assistant) |
 
 https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e
 
@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e
 
 ## Anki Agent MCP
 
-The local Model Context Protocol (MCP) server connects your assistant to Anki. It works with Anki closed. You don’t need Anki Agent Desktop or a separate model API key.
+The local Model Context Protocol (MCP) server connects your assistant to Anki. It works with Anki closed. The default installation needs neither Anki Agent Desktop nor a separate model API key.
 
 ### Install with an assistant
 
@@ -23,10 +23,13 @@ Give [this GitHub link](https://github.com/ajy25/anki-agent) and the following m
 Install Anki Agent MCP from https://github.com/ajy25/anki-agent
 Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
 Run install_mcp.py for this client with guarded writes enabled. Ask if the profile or deck is unclear.
+During setup, preview optional semantic search. Explain why it helps and let me choose a local download, OpenRouter or skip before indexing.
 Leave my cards unchanged. Verify collection_status and report the scope, note count and write access without showing card text.
 ```
 
 Reconnect your assistant and ask **“How many mature cards do I have, excluding suspended cards?”**
+
+[Optional MCP vector search](docs/MCP.md#optional-vector-search) can find “myocardial infarction” when you ask about a “heart attack.” During setup, choose a local model download, paid OpenRouter embeddings or skip. The installer previews the cost and reuses unchanged notes on updates. Keyword, tag and question ID search work with every option.
 
 Your assistant can see the notes and images it requests. **Local MCP installs can edit Anki by default.** Review each preview before approving a change. Quit Anki before applying it. For search and previews only, request `--read-only`.
 
@@ -34,15 +37,54 @@ Your assistant can see the notes and images it requests. **Local MCP installs ca
 
 ## Anki Agent Desktop
 
-Use **Search** to find cards by keyword, tag or question ID. Ask **Tutor** a question, then click a citation to read the supporting card. The app runs independently of MCP.
+Use **Search** to find cards by keyword, tag or question ID. Ask **Tutor** a question, then click a citation to read the supporting card. You need an Apple silicon Mac, a synced Anki profile and an [OpenRouter API key](https://openrouter.ai/settings/keys). Desktop runs independently of MCP.
 
-1. [Download the Apple silicon Mac preview](https://ajy25.github.io/anki-agent/#download). Open the `.dmg` and drag Anki Agent into Applications.
-2. In **Setup**, add and test a [Groq](https://console.groq.com/keys) or [OpenRouter](https://openrouter.ai/settings/keys) API key.
-3. Choose your Anki profile and deck, then click **Save & open deck**.
+### Install Desktop with an assistant
 
-Keyword and ID searches stay local. Tutor and AI search can send questions and card text to your provider. In Desktop 1.6.1 and later, finish syncing and quit Anki before moving cards or undoing a move. Desktop backs up your collection first.
+Sync Anki, then paste this into an assistant that can install apps on your Mac. Enter your key directly in the app. The assistant can [verify the download and upgrade an existing copy](docs/DESKTOP_INSTALL.md).
 
-[Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](https://ajy25.github.io/anki-agent/#pricing)
+```text
+Install Anki Agent Desktop on my Mac using https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md
+Ask where to install it, then run install_desktop.py with --destination for that folder.
+Verify the download and preserve my settings, cards and MCP configuration.
+Let me enter my OpenRouter key in Setup. Ask before adding Ambient Tutor or enabling semantic search.
+Check the installed version and local deck access without paid requests or showing card text.
+```
+
+### Install Desktop from Terminal
+
+From the repository folder, run `python3 install_desktop.py` and choose where to install. To set the folder in one command, run `python3 install_desktop.py --destination "$HOME/Applications"`. The installer checks the latest published Mac build and leaves it closed. See [the standalone command and upgrade options](docs/DESKTOP_INSTALL.md#2-install-from-terminal) to install without a checkout, request a specific version or replace an existing copy.
+
+### Install Desktop yourself
+
+1. [Download the Mac preview](https://ajy25.github.io/anki-agent/#download). Open the `.dmg` and drag Anki Agent into Applications. For upgrades, quit the old copy first. Your settings carry over.
+2. Open Anki Agent. In **Setup**, enter your OpenRouter key, choose your profile and deck, then click **Save & open deck**. A parent deck includes subdecks.
+3. Try **Search** or ask **Tutor** your first question. Both work without an add-on or semantic index.
+
+### Study with Desktop 1.7.0
+
+Tutor searches your selected deck before every answer, including follow-ups. **GPT-6 Luna** is the default. Choose **DeepSeek V4.1 Flash 1214** or **Tencent Hy4.1 Flash** for a lower listed token price. The [Effort menu](docs/PRICING.md#reasoning-effort) remembers your choice for each model.
+
+Choose **[OpenRouter Free Router](docs/PRICING.md#free-router)** for free chat with your OpenRouter key. It automatically selects a compatible model per request. Rate limits apply. Optional semantic indexing and query embeddings still use credits.
+
+The first launch builds a local search index. After ordinary reviews, Desktop reuses it and updates the changed card records. After editing or syncing notes, reopen Desktop or choose **Search → Refresh deck**.
+
+#### Optional features
+
+You can skip both options during Setup and add either later. Check the [download page](https://ajy25.github.io/anki-agent/#download) for the published version.
+
+- **[Semantic search](docs/MAC_SETUP.md#semantic-search)** finds related notes even when the wording differs. **Set up semantic search** shows a local estimate. **Build index** sends the selected deck’s note fronts and backs to OpenRouter. Vectors stay on your Mac. By default, refreshing after a sync embeds only new or changed text.
+- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** prepares an explanation when a new question appears and reveals it when you flip the card. Undo can restore the last three completed explanations without a new model request. Choose **Set up Ambient Tutor next** or **Tutor → Ambient** to install the bundled add-on through Anki. Click **Start Ambient** when you’re ready. You can [customize each mode’s instructions](docs/MAC_SETUP.md#customize-tutor-and-track-usage) separately.
+
+Ambient searches the deck before each new explanation. It aims for about 150 words, usually with a **Pharmacology** or **Pathology** section. **Tell them apart** can compare the reviewed concept with several similar ones, each with a distinguishing clue and a citation you can open. The last line shows the reviewed note’s AnKing yield tier when tagged.
+
+### What does Desktop cost?
+
+The app is free. **GPT-6 Luna** standard pricing is **$0.10 per million input tokens, $0.01 per million cached input tokens and $0.50 per million output tokens**. One request with 10,000 uncached input and 1,000 billed output tokens costs about **$0.0015**. One card can use multiple requests. See [model rates, cache writes and indexing costs](docs/PRICING.md) for details and sources.
+
+Desktop 1.7.0 tracks estimated cost and tokens per chat and Ambient session. Keyword-only and question ID lookups stay local. Tutor and AI search can send questions and card excerpts to OpenRouter. To move cards or undo a move, sync and quit Anki first. Desktop backs up your collection before writing.
+
+[Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](docs/PRICING.md)
 
 ## Project
 

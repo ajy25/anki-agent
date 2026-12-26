@@ -21,7 +21,8 @@ def select_download(releases: list) -> dict | None:
         raise ValueError("Expected a list from GitHub's public releases API.")
     published = [release for release in releases if isinstance(release, dict)
                  and not release.get("draft") and release.get("published_at")]
-    for release in sorted(published, key=lambda item: item["published_at"], reverse=True):
+    choices = []
+    for release in published:
         for asset in release.get("assets", []):
             match = ASSET_NAME.fullmatch(asset.get("name", ""))
             url = asset.get("browser_download_url", "")
@@ -31,8 +32,8 @@ def select_download(releases: list) -> dict | None:
                     and asset.get("state", "uploaded") == "uploaded"
                     and unquote(parsed.path) == f"/{REPOSITORY}/releases/download/v{match[1]}/{asset['name']}"
                     and not parsed.query and not parsed.fragment):
-                return {"url": url, "version": match[1]}
-    return None
+                choices.append({"url": url, "version": match[1], "preview": asset["name"].endswith("-preview.dmg")})
+    return max(choices, default=None, key=lambda d: (tuple(map(int, d["version"].split("."))), not d["preview"]))
 
 
 class Links(HTMLParser):
@@ -82,15 +83,22 @@ def build(output: Path, releases: list) -> None:
         if path.is_file():
             shutil.copy2(path, output / path.name)
     download = select_download(releases)
-    includes_140 = download is not None and tuple(map(int, download["version"].split("."))) >= (1, 4, 0)
-    includes_150 = download is not None and tuple(map(int, download["version"].split("."))) >= (1, 5, 0)
+    version = tuple(map(int, download["version"].split("."))) if download else ()
+    if version >= (1, 7, 0):
+        options = "This download includes the features below."
+    elif download:
+        options = f"These options require Desktop 1.7.0 or later. The current download is {download['version']}."
+    else:
+        options = "These options require Desktop 1.7.0 or later."
+    label = "Mac preview" if download and download["preview"] else "Mac"
     values = {
         "__MCP_VERSION__": (ROOT / "VERSION").read_text().strip(),
         "__DOWNLOAD_URL__": download["url"] if download else RELEASES_URL,
         "__DOWNLOAD_LABEL__": "Download for Mac" if download else "View releases",
-        "__DOWNLOAD_STATUS__": f"Version {download['version']} · Mac preview" if download else "No public installer available yet.",
-        "__SETUP_SUMMARY__": "Add a Groq key, an OpenRouter key, or both, then choose your Anki profile and deck." if includes_140 else "Add your Groq key, then choose your Anki profile and deck.",
-        "__FEATURE_STATUS__": "Available in the current download." if includes_150 else f"Coming in the next release. The current Mac download is {download['version']}." if download else "Version 1.5.0 is being prepared for release.",
+        "__DOWNLOAD_STATUS__": f"Version {download['version']} · {label}" if download else "No public installer available yet.",
+        "__SETUP_SUMMARY__": "Add your OpenRouter key, then choose your Anki profile and deck." if version >= (1, 4, 0) else "Follow Setup in the downloaded app to connect your account and choose your deck.",
+        "__DESKTOP_OPTIONS__": options,
+        "__FEATURE_STATUS__": "Available in the current download." if version >= (1, 5, 0) else "Requires Desktop 1.5.0 or later.",
     }
     page = (output / "index.html").read_text()
     for key, value in values.items():

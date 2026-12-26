@@ -4,10 +4,10 @@ The bundled app needs no Python or environment file. Developers can run
 `python launcher.py`; their legacy .env settings remain available.
 """
 
-import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 
@@ -20,7 +20,6 @@ if not getattr(sys, "frozen", False):
     load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from ankiagent.desktop import DesktopManager, create_desktop_app
-from ankiagent.llm_client import get_model
 from ankiagent.hotkeys import NativeHotkey
 
 load_dotenv()
@@ -42,21 +41,12 @@ manager = None
 hotkey_listener = None
 
 
-def select_model(model: str):
-    """Route native menu selections through the same UI state as the browser."""
-    model = get_model(model)
-    if window:
-        window.evaluate_js(f"window.setModel({json.dumps(model)})")
-
-
 def open_model_picker():
     if window:
         window.evaluate_js("document.getElementById('model-select')?.focus();")
 
 
 def settings_menu():
-    # Provider changes reload the web picker. A static native submenu would
-    # retain the previous provider's models until restarting the whole app.
     return [Menu("Settings", [MenuAction("API key & Anki deck…", open_setup),
         MenuAction("AI model…", open_model_picker),
         MenuAction("Tutor settings…", open_tutor_settings)])]
@@ -92,22 +82,23 @@ def create_server(application, root: Path):
     return server
 
 
-def _fit_to_screen():
-    """Grow the window to most of the primary screen, centered.
+MIN_WINDOW_SIZE = (360, 400)
 
-    Runs after the GUI starts (webview.start callback), which is the first
-    point where screen dimensions are queryable. The window is created at a
-    sensible default size; this enlarges it to fit whatever display it's on.
-    """
-    if not window:
+
+def _fit_to_screen(window):
+    """Place the initial window beside Anki before Cocoa first displays it."""
+    if sys.platform != "darwin":
         return
-    try:
-        screen = webview.screens[0]
-        w, h = int(screen.width * 0.92), int(screen.height * 0.92)
-        window.resize(w, h)
-        window.move(int(screen.width * 0.04), int(screen.height * 0.04))
-    except Exception:
-        pass
+    from AppKit import NSScreen
+    native = window.native
+    screen = native.screen() or NSScreen.mainScreen()
+    if screen is None:
+        return
+    # visibleFrame already excludes the Dock and menu bar. Set origin and
+    # size together in screen coordinates, including on a secondary display.
+    (x, y), (width, height) = screen.visibleFrame()
+    half = max(MIN_WINDOW_SIZE[0], int(width // 2))
+    native.setFrame_display_(((x + width - half, y), (half, height)), False)
 
 
 def _close_chat_window():
@@ -141,7 +132,24 @@ def toggle():
         visible = True
 
 
+def _ambient_package():
+    from ankiagent.ambient import ADDON_NAME, addon_package
+    package = manager.store.root / ADDON_NAME
+    package.write_bytes(addon_package())
+    return str(package)
+
+
 class Api:
+    def open_ambient_addon(self):
+        """Open only our bundled package in Anki's own confirmation dialog."""
+        subprocess.run(["/usr/bin/open", "-a", "Anki", _ambient_package()], check=True, timeout=10)
+
+    def reveal_ambient_addon(self):
+        subprocess.run(["/usr/bin/open", "-R", _ambient_package()], check=True, timeout=10)
+
+    def open_anki(self):
+        subprocess.run(["/usr/bin/open", "-a", "Anki"], check=True, timeout=10)
+
     def choose_collection(self):
         if not window:
             return None
@@ -208,11 +216,10 @@ def main():
         "Anki Agent",
         URL,
         js_api=Api(),
-        # Opens large; _fit_to_screen() grows it to most of the display once
-        # the GUI is up. min_size keeps it from being shrunk down too far.
-        width=1440,
-        height=900,
-        min_size=(1024, 680),
+        # Allow a narrow Tutor window next to Anki during review.
+        width=640,
+        height=720,
+        min_size=MIN_WINDOW_SIZE,
         frameless=not getattr(sys, "frozen", False),
         # easy_drag hijacks the click-drag that should resize a frameless
         # window, which made resizing snap back. It's off; the top bar is a
@@ -222,10 +229,11 @@ def main():
         resizable=True,
         background_color="#111",
     )
+    window.events.before_show += _fit_to_screen
     manager.on_ready = update_hotkey
     manager.startup()
     try:
-        webview.start(_fit_to_screen,
+        webview.start(
             icon=str(Path(__file__).resolve().parent / "ankiagent" / "static" / "icon.svg"),
             menu=settings_menu(), private_mode=False,
             storage_path=str(manager.store.root / "webview"))

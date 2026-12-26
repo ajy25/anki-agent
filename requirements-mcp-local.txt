@@ -1,0 +1,2 @@
+# Installed in .venv-mcp only after opting into local semantic search.
+sentence-transformers>=5.1,<6

@@ -15,7 +15,8 @@ function fixture({ render = false, storage = new Map() } = {}) {
   function node(selector) {
     if (!nodes.has(selector)) nodes.set(selector, {
       value: "", style: { setProperty(key, value) { this[key] = value; } }, dataset: {}, scrollHeight: 24, innerHTML: "old source", hidden: false,
-      focus() {}, close() { this.open = false; }, showModal() { this.open = true; }, appendChild() {},
+      isConnected: true, focus() {}, close() { this.open = false; this.listeners.close?.(); },
+      showModal() { this.open = true; }, appendChild() {}, click() { return this.listeners.click?.(); },
       listeners: {}, addEventListener(name, handler) { this.listeners[name] = handler; },
       insertAdjacentHTML(_where, html) { this.innerHTML += html; },
       querySelectorAll() { return []; }, querySelector() { return null; },
@@ -65,6 +66,27 @@ function fixture({ render = false, storage = new Map() } = {}) {
   }
   return { node, requests, run, state, send };
 }
+
+test("Compact Tutor opens sources from a citation and collapses them on reset", () => {
+  const f = fixture({render:true});
+  f.run("renderTutor()");
+  const button = f.node("#sources-toggle");
+  button.getAttribute = key => button[key];
+  assert.equal(button["aria-expanded"], "false");
+  const citation = f.node(".cite");
+  citation.dataset.ref = "1";
+  f.node("#tutor-messages").querySelectorAll = () => [citation];
+  f.node('#tutor-sources-list [data-source-ref="1"]').scrollIntoView = () => {};
+  f.run('wireTutorCitations($("#tutor-messages"))');
+  citation.listeners.click({preventDefault() {}});
+  assert.equal(button["aria-expanded"], "true");
+  button.listeners.click({currentTarget:button});
+  assert.equal(button["aria-expanded"], "false");
+  button.listeners.click({currentTarget:button});
+  assert.equal(button["aria-expanded"], "true");
+  f.run("renderTutorSources()");
+  assert.equal(button["aria-expanded"], "false");
+});
 
 test("Tutor text size updates immediately, persists across renders, and rejects invalid values", () => {
   const f = fixture();
@@ -666,27 +688,78 @@ test("Uncertain history is visibly distinguished from confirmed changes", async 
   assert.match(f.node("#move-history-list").innerHTML, /data-id="recover"/);
 });
 
-test("Model choices persist separately for Groq and OpenRouter", () => {
+test("Effort is validated and remembered separately for each model", () => {
+  const storage = new Map([["ankiagent.model.all", "google/gemini-3.8-flash"]]);
+  const f = fixture({storage});
+  f.run('window.addEventListener = () => {};');
+  const model = f.node("#model-select"), effort = f.node("#effort-select");
+  model.dataset.provider = "all";
+  model.options = [
+    {value: "luna", textContent: "Luna", dataset: {efforts: "none,low,high,max", defaultEffort: "low"}},
+    {value: "hy", textContent: "Hy", dataset: {efforts: "none,high", defaultEffort: "none"}}
+  ];
+  effort.options = ["none", "low", "high", "max"].map(value => ({value}));
+  model.value = "luna";
+  f.run("bindModelPicker()");
+  assert.equal(effort.value, "low");
+  effort.value = "max";
+  effort.listeners.change();
+  assert.equal(f.state().effort, "max");
+  f.run('setModel("hy")');
+  assert.equal(effort.value, "none");
+  assert.equal(effort.options[3].disabled, true);
+  f.run('setModel("luna")');
+  assert.equal(f.state().effort, "max");
+  assert.equal(effort.options[3].disabled, false);
+});
+
+test("Free Router persists, uses Auto, flags paid embeddings and preserves the paid model effort", async () => {
+  const storage = new Map([["ankiagent.effort.openrouter/free", "high"], ["ankiagent.effort.luna", "max"]]);
+  const f = fixture({storage});
+  f.run("window.addEventListener = () => {};");
+  const select = f.node("#model-select"), effort = f.node("#effort-select");
+  select.dataset.provider = "all";
+  select.options = [
+    {value: "luna", textContent: "Luna", dataset: {efforts: "low,max", defaultEffort: "low"}},
+    {value: "openrouter/free", textContent: "OpenRouter Free Router", dataset: {efforts: "auto", defaultEffort: "auto"}},
+  ];
+  effort.options = ["auto","low","max"].map(value => ({value}));
+  select.value = "luna";
+  f.run("bindModelPicker()");
+  select.value = "openrouter/free";
+  select.listeners.change();
+  assert.equal(storage.get("ankiagent.model.all"), "openrouter/free");
+  assert.equal(effort.value, "auto");
+  assert.equal(effort.disabled, true);
+  assert.equal(f.node("#free-router-note").hidden, true);
+  f.run("semanticState = {enabled:true}; updateFreeRouterNote()");
+  assert.equal(f.node("#free-router-note").hidden, false);
+  const done = f.send("Explain");
+  assert.equal(f.requests[0].payload.model, "openrouter/free");
+  assert.equal(f.requests[0].payload.effort, "auto");
+  f.requests[0].respond({answer:"Answer", sources:[]});
+  await done;
+  f.run('setModel("luna")');
+  assert.equal(effort.disabled, false);
+  assert.equal(effort.value, "max");
+  assert.equal(f.node("#free-router-note").hidden, true);
+});
+
+test("Removed provider choices fall back to OpenRouter", () => {
   const storage = new Map([['ankiagent.model', 'qwen/qwen3.8-27b']]);
   const f = fixture({storage});
   f.run('window.addEventListener = () => {};');
   const select = f.node('#model-select');
-  select.dataset.provider = 'groq';
-  select.options = [{value:'openai/gpt-oss-120b', textContent:'GPT OSS'}, {value:'qwen/qwen3.8-27b', textContent:'Qwen'}];
-  select.value = 'openai/gpt-oss-120b';
-  f.run('bindModelPicker()');
-  assert.equal(f.state().model, 'qwen/qwen3.8-27b');
   select.dataset.provider = 'openrouter';
-  select.options = [{value:'openai/gpt-6-luna', textContent:'Luna'}, {value:'google/gemini-3.8-flash', textContent:'Gemini'}];
+  select.options = [{value:'openai/gpt-6-luna', textContent:'Luna'}, {value:'deepseek/deepseek-v4.1-flash-1214', textContent:'DeepSeek'}];
   select.value = 'openai/gpt-6-luna';
   f.run('bindModelPicker()');
   assert.equal(f.state().model, 'openai/gpt-6-luna');
-  f.run('setModel("google/gemini-3.8-flash")');
-  assert.equal(storage.get('ankiagent.model.groq'), 'qwen/qwen3.8-27b');
-  assert.equal(storage.get('ankiagent.model.openrouter'), 'google/gemini-3.8-flash');
+  f.run('setModel("deepseek/deepseek-v4.1-flash-1214")');
+  assert.equal(storage.get('ankiagent.model.openrouter'), 'deepseek/deepseek-v4.1-flash-1214');
   select.value = 'openai/gpt-6-luna';
   f.run('bindModelPicker()');
-  assert.equal(f.state().model, 'google/gemini-3.8-flash');
+  assert.equal(f.state().model, 'deepseek/deepseek-v4.1-flash-1214');
   assert.equal(f.run('setModel("qwen/qwen3.8-27b")'), false);
 });
 
@@ -697,17 +770,17 @@ test("Combined model picker remembers the selected provider's model and rejects 
   f.run('window.addEventListener = () => {};');
   const select = f.node('#model-select');
   select.dataset.provider = 'all';
-  select.options = [{value:'openai/gpt-oss-120b',textContent:'GPT OSS'}, {value:'openai/gpt-6-luna',textContent:'Luna'}];
-  select.value = 'openai/gpt-oss-120b';
+  select.options = [{value:'deepseek/deepseek-v4.1-flash-1214',textContent:'DeepSeek'}, {value:'openai/gpt-6-luna',textContent:'Luna'}];
+  select.value = 'deepseek/deepseek-v4.1-flash-1214';
   f.run('bindModelPicker()');
   f.run('setModel("openai/gpt-6-luna")');
-  select.value = 'openai/gpt-oss-120b';
+  select.value = 'deepseek/deepseek-v4.1-flash-1214';
   f.run('bindModelPicker()');
   assert.equal(f.state().model, 'openai/gpt-6-luna');
   select.options = [select.options[0]];
-  select.value = 'openai/gpt-oss-120b';
+  select.value = 'deepseek/deepseek-v4.1-flash-1214';
   f.run('bindModelPicker()');
-  assert.equal(f.state().model, 'openai/gpt-oss-120b');
+  assert.equal(f.state().model, 'deepseek/deepseek-v4.1-flash-1214');
   assert.equal(f.run('setModel("google/gemini-2.5-flash-lite")'), false);
 });
 
@@ -855,4 +928,427 @@ test("Large selections can be checked before the first page of notes finishes lo
   assert.equal(f.node("section .preview-cards-more").hidden, false);
   assert.equal(f.run("moveUi.previewId"), "checked");
   assert.equal(dialog.scrollTop, 0);
+});
+
+test("Ordinary Tutor never checks or installs Ambient on startup", async () => {
+  const f = fixture({render:true});
+  f.run('window.pywebview = {api:{open_ambient_addon(){ throw Error("Unexpected install"); }}}');
+  await bootMode(f, "tutor");
+  assert.deepEqual(f.requests, []);
+  assert(!f.node("#ambient-dialog").open);
+  assert.equal(f.run("ambient"), null);
+});
+
+test("Optional setup guides installation and restart without enabling a session", async () => {
+  const f = fixture({render:true});
+  f.run(`
+    window.installs = 0;
+    window.pywebview = {api:{open_ambient_addon(){ ++installs; }, open_anki(){}, reveal_ambient_addon(){}}};
+    window.setTimeout = fn => { window.poll = fn; };
+  `);
+  await bootMode(f, "tutor&settings=ambient");
+  assert(f.node("#ambient-dialog").open);
+  async function respond(status) {
+    assert.equal(f.requests.length, 1);
+    const check = f.requests.shift();
+    assert.equal(check.url, "/api/ambient/status");
+    check.respond({status});
+    await new Promise(setImmediate);
+  }
+  await respond("missing");
+  assert.equal(f.run("installs"), 0);
+  assert(!f.node("#ambient-install").hidden);
+  assert(f.node("#ambient-start").disabled);
+  await f.node("#ambient-install").click();
+  assert.equal(f.run("installs"), 1);
+  assert.match(f.node("#ambient-status").textContent, /Confirm/);
+  for (const status of ["installed", "disabled", "connected"]) {
+    f.run("poll()");
+    await respond(status);
+    assert(f.node("#ambient-install").hidden);
+    assert.equal(f.node("#ambient-start").disabled, status !== "connected");
+    assert.equal(f.run("ambient"), null);
+    assert.deepEqual(f.requests, []);
+  }
+  f.node("#ambient-close").click();
+  assert.equal(f.run("installs"), 1);
+  assert.equal(f.run("ambient"), null);
+});
+
+test("Ambient checks stop on dismissal and a failed handoff offers Finder", async () => {
+  const f = fixture({render:true});
+  f.run(`
+    window.pywebview = {api:{open_ambient_addon(){throw Error("unavailable");},reveal_ambient_addon(){}}};
+    renderTutor();
+  `);
+  const first = f.node("#ambient-toggle").click();
+  f.node("#ambient-close").click();
+  const second = f.node("#ambient-toggle").click();
+  f.requests[0].respond({status:"connected"});
+  await first;
+  assert(f.node("#ambient-start").disabled);
+  f.requests[1].respond({status:"missing"});
+  await second;
+  await f.node("#ambient-install").click();
+  assert(f.node("#ambient-help").open);
+  assert(!f.node("#ambient-reveal").hidden);
+  f.node("#ambient-close").click();
+  assert.equal(f.run("ambient"), null);
+});
+
+async function ambientFixture() {
+  const storage = new Map([["ankiagent.clearChatOnClose", "false"]]);
+  const f = fixture({render: true, storage});
+  f.run(`
+    window.EventSource = class {
+      constructor(url) { window.events = this; this.url = url; }
+      close() { this.closed = true; }
+    };
+    renderNote = () => ({dataset:{}, classList:{add(){}}});
+    state.tutorMessages = [{role:"user",content:"Manual chat"}];
+    state.model = "chosen-model";
+    state.deck = "Test::Study";
+    renderTutor();
+  `);
+  f.node("#tutor-input").value = "Unsaved draft";
+  assert.equal(f.run("window.events"), undefined);
+  const check = f.node("#ambient-toggle").click();
+  assert.equal(f.requests.length, 1);
+  f.requests.shift().respond({status: "connected"});
+  await check;
+  assert.equal(f.run("window.events"), undefined); // no subscription without opt-in
+  f.node("#ambient-start").listeners.click();
+  const events = f.run("window.events");
+  assert.match(events.url, /deck=Test%3A%3AStudy/);
+  function review(phase, id = "one") {
+    events.onmessage({data: JSON.stringify({phase, review:id, text:"Secret " + id, cardId:id === "one" ? "11" : "12"})});
+  }
+  return {...f, storage, events, review, chat: f.node("#tutor-messages")};
+}
+
+test("Ambient prefetches once, hiding the card, sources and full answer until the matching flip", async () => {
+  const f = await ambientFixture();
+  f.review("question");
+  f.review("question");
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].payload, {
+    messages:[{role:"user",content:"Secret one"}], deck:"Test::Study", model:"chosen-model",
+    ambient_card_id:"11", stream:true,
+  });
+  assert.equal(f.node("#tutor-composer").hidden, true);
+  assert.doesNotMatch(f.chat.innerHTML, /Secret|Thinking/);
+  f.requests[0].respond({answer:"Hidden fact [1]",sources:[{ref:"1",cited:true}],debug:{thinking:[]}});
+  await new Promise(setImmediate);
+  f.review("answer", "wrong");
+  assert.doesNotMatch(f.chat.innerHTML, /Secret|Thinking|Hidden fact/);
+  assert.equal(f.node("#tutor-sources-rail").hidden, true);
+  assert.doesNotMatch(f.storage.get("ankiagent.chatHistory"), /Secret|Hidden fact/);
+  f.review("answer");
+  f.review("answer");
+  assert.equal(f.requests.length, 1);
+  assert.doesNotMatch(f.chat.innerHTML, /Secret one/);
+  assert.match(f.chat.innerHTML, /Hidden fact/);
+  assert(!f.node("#ambient-prompt-toggle").hidden);
+  f.node("#ambient-prompt-toggle").click();
+  assert.match(f.chat.innerHTML, /Secret one[\s\S]*Hidden fact/);
+  f.node("#ambient-prompt-toggle").click();
+  assert.doesNotMatch(f.chat.innerHTML, /Secret one/);
+  assert.equal(f.node("#tutor-sources-rail").hidden, false);
+  assert.equal(f.node("#tutor-composer").hidden, false);
+  const followup = f.send("Why?");
+  assert.equal(f.requests[1].payload.ambient, true);
+  assert.equal(f.requests[1].payload.messages[0].content, "Secret one");
+  assert.equal(f.requests[1].payload.messages[1].content, "Hidden fact [1]");
+  assert.equal(f.requests[1].payload.ambient_card_id, undefined);
+  f.requests[1].respond({answer:"Because"});
+  await followup;
+  assert.match(f.chat.innerHTML, /Why\?/);
+  assert.doesNotMatch(f.chat.innerHTML, /Secret one/);
+  f.node("#ambient-toggle").listeners.click();
+  assert(f.events.closed);
+  assert.equal(f.node("#tutor-input").value,"Unsaved draft");
+  assert.deepEqual(f.state().tutorMessages, [{role:"user",content:"Manual chat"}]);
+  assert.doesNotMatch(f.storage.get("ankiagent.chatHistory"), /Secret|Hidden fact|Because/);
+});
+
+test("Ambient can undo three cards with citations, no spoilers, no inference and no new charges", async () => {
+  const f = await ambientFixture();
+  const event = (phase, review, id) => f.events.onmessage({data:JSON.stringify({
+    phase, review, cardId:String(id), text:"Secret " + id,
+  })});
+  for (let i = 1; i <= 4; i++) {
+    event("question", "turn" + i, i);
+    f.requests.at(-1).respond({answer:"Answer " + i + " [1]", sources:[{ref:"1", cited:true}],
+      debug:{usage:usage(50, 10, .001)}});
+    await new Promise(setImmediate);
+    event("answer", "turn" + i, i);
+  }
+  f.node("#ambient-prompt-toggle").click();
+  for (let i = 3; i >= 1; i--) {
+    event("question", "undo" + i, i);
+    assert.equal(f.requests.length, 4);
+    assert.equal(f.run("ambient.recent.size"), 3);
+    assert.doesNotMatch(f.chat.innerHTML, /Answer|Secret/);
+    assert(f.node("#tutor-sources-rail").hidden);
+    event("answer", "turn" + i, i); // old presentation cannot reveal this one
+    assert.doesNotMatch(f.chat.innerHTML, /Answer|Secret/);
+    event("answer", "undo" + i, i);
+    assert.match(f.chat.innerHTML, new RegExp("Answer " + i));
+    assert.doesNotMatch(f.chat.innerHTML, /Secret/);
+    assert(!f.node("#tutor-sources-rail").hidden);
+    assert.equal(f.node("#tutor-tokens").textContent, "200 in · 40 out");
+    assert.equal(f.node("#tutor-cost").textContent, "Est. $0.0040");
+  }
+  const follow = f.send("Why?");
+  assert.equal(f.requests[4].payload.messages[1].content, "Answer 1 [1]");
+  f.requests[4].respond({answer:"Follow-up"});
+  await follow;
+  event("question", "again", 1);
+  event("answer", "again", 1);
+  assert.equal(f.requests.length, 5);
+  assert.doesNotMatch(f.chat.innerHTML, /Follow-up|Why/);
+  f.run("stopAmbient(); startAmbient()");
+  f.run('handleReviewEvent({phase:"question",review:"new",text:"Secret 1",cardId:"1"})');
+  assert.equal(f.requests.length, 6);
+  assert.doesNotMatch(f.storage.get("ankiagent.chatHistory"), /Answer|Secret/);
+});
+
+test("Ambient evicts the oldest response and misses for different inputs, errors and empty replies", async () => {
+  const f = await ambientFixture();
+  let n = 0;
+  async function fresh(cardId, text = "Same", reply = {answer:"OK"}) {
+    f.events.onmessage({data:JSON.stringify({phase:"question", review:"turn" + ++n, text, cardId})});
+    assert.equal(f.requests.length, n);
+    f.requests.at(-1).respond(reply);
+    await new Promise(setImmediate);
+    assert(f.run("ambient.recent.size") <= 3);
+  }
+  for (const id of ["1", "2", "3", "4", "5", "1"]) await fresh(id);
+  await fresh("1", "Edited");
+  f.run('state.effort = "high"');
+  await fresh("1", "Edited");
+  f.run('state.model = "new-model"');
+  await fresh("1", "Edited");
+  await fresh("6", "Broken", {error:"try again"});
+  await fresh("6", "Broken", {answer:""});
+  await fresh("6", "Broken");
+});
+
+test("Ambient groups only retrieved citations and strips old headings on flip and stop", async () => {
+  const f = await ambientFixture();
+  const html = f.run('restoreCitations(protectCitations("Example [1,3, 3, 99]", [{ref:"1"},{ref:"3"}]), {interactive:true})');
+  assert.deepEqual(Array.from(html.matchAll(/data-ref="(\d+)"/g), m => m[1]), ["1", "3"]);
+  f.review("question");
+  const reply = f.requests[0].respondStream();
+  reply.event("answer_delta", {text:"**High Yield**: Example"});
+  await new Promise(setImmediate);
+  f.review("answer");
+  assert.match(f.chat.innerHTML, /Example/);
+  assert.doesNotMatch(f.chat.innerHTML, /High Yield/);
+  f.run("stopTutor()");
+  assert.doesNotMatch(f.chat.innerHTML, /High Yield/);
+});
+
+test("Ambient hides streaming tokens and tools, then reveals partial and subsequent text on flip", async () => {
+  const f = await ambientFixture();
+  f.review("question");
+  const reply = f.requests[0].respondStream();
+  reply.event("tool", {step: {type: "tool", text: "Hidden query"}});
+  reply.event("answer_delta", {text: "Partial answer"});
+  await new Promise(setImmediate);
+  assert.equal(f.state().tutorLive.content, "Partial answer");
+  f.run("renderTutorProgress(); renderTutorMessages()");
+  assert.doesNotMatch(f.chat.innerHTML, /Secret|Partial answer|Hidden query|Thinking/);
+  f.review("answer");
+  assert.match(f.chat.innerHTML, /Hidden query[\s\S]*Partial answer/);
+  reply.event("done", {answer: "Completed explanation", sources: []});
+  await new Promise(setImmediate);
+  assert.match(f.chat.innerHTML, /Completed explanation/);
+  f.review("question", "two");
+  assert.doesNotMatch(f.chat.innerHTML, /Completed explanation|Secret|Hidden query/);
+  f.run("handleChatWindowClose()");
+  assert(f.requests[1].signal.aborted && f.events.closed);
+  f.review("answer", "two");
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.state().tutorMessages[0].content, "Manual chat");
+});
+
+test("Ambient ignores stale completions and retries a repeated unfinished card", async () => {
+  const f = await ambientFixture();
+  for (const phase of ["idle", "profile", "outside", "empty", "missing", "disconnected"]) {
+    f.events.onmessage({data: JSON.stringify({phase})});
+  }
+  assert.equal(f.requests.length, 0);
+  f.review("answer"); // switched on mid-review
+  f.review("question", "two");
+  assert(f.requests[0].signal.aborted);
+  f.requests[0].respond({answer:"Stale"});
+  await new Promise(setImmediate);
+  assert.equal(f.state().tutorPending,true);
+  assert.doesNotMatch(f.chat.innerHTML, /Stale|Secret/);
+  assert.deepEqual(f.requests[1].payload.messages, [{role:"user",content:"Secret two"}]);
+  f.events.onmessage({data:JSON.stringify({phase:"question",review:"again",text:"Secret two",cardId:"12"})});
+  assert(f.requests[1].signal.aborted);
+  assert.equal(f.requests.length,3);
+  f.events.onerror();
+  assert(f.requests[2].signal.aborted);
+  assert.match(f.chat.innerHTML, /Waiting for Anki/);
+  f.run("stopAmbient()");
+  f.review("question", "three");
+  assert.equal(f.requests.length, 3);
+});
+
+function usage(input, output, cost, estimated = false) {
+  return {input_tokens: input, output_tokens: output, cost_usd: cost, estimated};
+}
+
+test("Tutor totals replace provisional counts, span models, and reset with the chat", async () => {
+  const storage = new Map([["ankiagent.clearChatOnClose", "false"]]);
+  const f = fixture({render:true, storage});
+  f.run("renderTutor()");
+  const counts = f.node("#tutor-tokens"), cost = f.node("#tutor-cost");
+  assert.equal(counts.textContent, "0 in · 0 out");
+  const first = f.send("First");
+  const reply = f.requests[0].respondStream();
+  reply.event("usage", {usage:usage(105, 5, .0003, true)});
+  await new Promise(setImmediate);
+  assert.equal(counts.textContent,"≈ 105 in · 5 out");
+  reply.event("usage", {usage:usage(100, 9, .0001)});
+  reply.event("usage", {usage:usage(300, 20, .0004)});
+  reply.event("done", {answer:"Answer", debug:{usage:usage(300, 20, .0004)}});
+  await first;
+  assert.equal(counts.textContent,"300 in · 20 out");
+  assert.equal(cost.textContent, "Est. $0.0004");
+  f.run('state.model = "another-model"');
+  const second = f.send("Follow-up");
+  f.requests[1].respond({answer:"Answer", debug:{usage:usage(800, 110, .003)}});
+  await second;
+  assert.equal(counts.textContent, "1,100 in · 130 out");
+  assert.equal(cost.textContent, "Est. $0.0034");
+  const reopened = fixture({render:true, storage});
+  reopened.run("restoreChatHistory(); renderTutor()");
+  assert.equal(reopened.node("#tutor-tokens").textContent, counts.textContent);
+  reopened.node("#tutor-clear-chat").click();
+  assert.equal(reopened.node("#tutor-tokens").textContent, "0 in · 0 out");
+  assert.equal(reopened.node("#tutor-cost").textContent, "Est. $0.0000");
+});
+
+test("Ambient counts consecutive cards, manual follow-ups and interrupted work independently", async () => {
+  const f = await ambientFixture();
+  f.run('state.tutorUsage = {input_tokens: 55, output_tokens: 42, cost_usd: 0.1}');
+  const counts = f.node("#tutor-tokens");
+  assert.equal(counts.textContent, "0 in · 0 out");
+  f.review("question");
+  f.requests[0].respond({answer:"Hidden",debug:{usage:usage(510, 50, .001)}});
+  await new Promise(setImmediate);
+  assert.equal(counts.textContent,"510 in · 50 out");
+  assert(f.node("#ambient-prompt-toggle").hidden);
+  assert.doesNotMatch(f.chat.innerHTML,/Secret|Hidden/);
+  f.review("answer");
+  f.node("#ambient-prompt-toggle").click();
+  const followup = f.send("Elaborate");
+  f.requests[1].respond({answer:"More",debug:{usage:usage(290, 25, .002)}});
+  await followup;
+  f.review("question", "two");
+  const live = f.requests[2].respondStream();
+  live.event("usage", {usage:usage(100, 12, .001, true)});
+  await new Promise(setImmediate);
+  f.review("question", "three");
+  assert(f.requests[2].signal.aborted);
+  f.requests[3].respond({answer:"Third",debug:{usage:usage(300, 80, .002)}});
+  await new Promise(setImmediate);
+  f.review("answer","three");
+  assert.doesNotMatch(f.chat.innerHTML, /Secret three/);
+  assert.equal(counts.textContent,"≈ 1,200 in · 167 out");
+  assert.equal(f.node("#tutor-cost").textContent,"Est. $0.0060");
+  f.run("stopAmbient()");
+  assert.equal(counts.textContent, "55 in · 42 out");
+  assert.equal(f.node("#tutor-cost").textContent,"Est. $0.1000");
+  f.run("startAmbient()");
+  assert.equal(counts.textContent, "0 in · 0 out");
+});
+
+test("Settings opens on the active mode and keeps Tutor and Ambient drafts separate", async () => {
+  const f = await ambientFixture();
+  f.run("bindTutorSettings()");
+  const opening = f.run("openTutorSettings()");
+  const ambient = {system_prompt:"Brief", first_turn_format:"One example"};
+  const normal = {system_prompt:"Explain", first_turn_format:"Long"};
+  assert.equal(f.requests[0].url, "/api/tutor/settings?mode=ambient");
+  f.requests[0].respond({settings:ambient,defaults:ambient});
+  await opening;
+  const picker = f.node("#tutor-prompt-mode");
+  assert.equal(picker.value, "ambient");
+  f.node("#tutor-system-prompt").value = "Draft for Ambient";
+  const other = picker.listeners.change({target:{value:"tutor"}});
+  assert.equal(f.requests[1].url, "/api/tutor/settings");
+  f.requests[1].respond({settings:normal,defaults:normal});
+  await other;
+  assert.equal(f.node("#tutor-system-prompt").value, normal.system_prompt);
+  const back = picker.listeners.change({target:{value:"ambient"}});
+  f.requests[2].respond({settings:ambient,defaults:ambient});
+  await back;
+  assert.equal(f.node("#tutor-system-prompt").value, "Draft for Ambient");
+  const saving = f.node("#tutor-settings-form").listeners.submit({preventDefault() {}});
+  assert.equal(f.requests[3].url, "/api/tutor/settings?mode=ambient");
+  assert.equal(f.requests[3].payload.system_prompt,"Draft for Ambient");
+  f.review("question");
+  f.requests[4].respond({answer:"Old instructions"});
+  await new Promise(setImmediate);
+  f.requests[3].respond({settings:ambient,defaults:ambient});
+  await saving;
+  f.events.onmessage({data:JSON.stringify({phase:"question",review:"again",text:"Secret one",cardId:"11"})});
+  assert.equal(f.requests.length, 6);
+});
+
+const semanticPreview = {
+  token:"preview", deck:"Study", total:28667, remaining:28667, shortened:0, skipped:0,
+  enabled:false, available:false, automatic:true, running:false, size:0, updated:"",
+  batches:224, estimate:0.0353, full_cost:0.0353, cost:0, model:"example", error:"",
+};
+
+test("Semantic preview stays local and preserves the open Tutor when indexing begins", async () => {
+  const f = fixture({render:true});
+  f.run("document.querySelectorAll = () => []; renderTutor(); bindSemantic();");
+  const original = f.node("#results").innerHTML;
+  const opening = f.run("openSemantic(true)");
+  assert.equal(f.requests[0].url, "/api/semantic");
+  assert.equal(f.requests[0].payload, null);
+  f.requests[0].respond(semanticPreview);
+  await new Promise(setImmediate);
+  assert.match(f.node("#semantic-estimate").textContent, /0.0353.*2–6/);
+  assert.equal(f.requests.length, 1);
+  f.node("#semantic-auto").checked = false;
+  f.node("#semantic-auto").listeners.change();
+  assert.equal(f.requests.length, 1);
+  const saving = f.node("#semantic-update").click();
+  assert.deepEqual(f.requests[1].payload,{action:"update", token:"preview",automatic:false});
+  f.requests[1].respond({...semanticPreview, remaining:0, size:65000, enabled:true, available:true});
+  await saving;
+  await opening;
+  assert.equal(f.node("#results").innerHTML,original);
+  assert.equal(f.node("#semantic-dialog").open,false);
+  assert.equal(f.node("#semantic-query-label").hidden,false);
+  assert.equal(f.node("#semantic-query").checked,true);
+});
+
+test("Semantic lookup requires an available index and respects keyword-only mode", async () => {
+  const f = fixture();
+  f.run("state.mode='fast'; bindSemantic();");
+  f.node("#q").value = "weather";
+  f.node("#semantic-query").checked = true;
+  f.run("renderSemantic("+JSON.stringify(semanticPreview)+")");
+  const before = f.run("runSearch()");
+  assert.match(f.requests[0].url, /^\/api\/search\?/);
+  f.requests[0].respond({results:[]}); await before;
+  f.run("renderSemantic("+JSON.stringify({...semanticPreview,enabled:true,available:true,remaining:0})+")");
+  const after = f.run("runSearch()");
+  assert.equal(f.requests[1].url, "/api/hybrid-search");
+  assert.equal(f.requests[1].payload.q, "weather");
+  f.requests[1].respond({results:[]}); await after;
+  f.node("#semantic-query").checked = false;
+  f.node("#semantic-query").listeners.change();
+  const local = f.run("runSearch()");
+  assert.match(f.requests[2].url, /^\/api\/search\?/);
+  f.requests[2].respond({results:[]}); await local;
 });

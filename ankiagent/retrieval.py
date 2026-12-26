@@ -1,6 +1,6 @@
 """Bounded, read-only note retrieval shared by MCP tools.
 
-No model calls, desktop UI, collection writes, or arbitrary Anki actions.
+Standard lookups stay local. Optional vector queries live in mcp_semantic.py.
 Every result identifies the local note; scores are ranks, not confidence.
 """
 from __future__ import annotations
@@ -75,6 +75,7 @@ class RetrievalService:
         self._rebuild = rebuild
         self._ready = False
         self.edits_enabled = False
+        self.vectors = None
         self._lock = threading.Lock()
 
     def _prepare(self, refresh: bool):
@@ -126,6 +127,7 @@ class RetrievalService:
         with self.connect(refresh=refresh) as con:
             meta = dict(con.execute("SELECT key,value FROM meta"))
             notes = con.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+            vectors = self.vectors.status(con) if self.vectors else None
         source_exists = self.collection_path.is_file()
         return {"unit": "note", "notes": notes, "deck_scope": meta.get("deck_name") or "",
                 "schema_version": meta.get("schema_version"),
@@ -137,7 +139,8 @@ class RetrievalService:
                 "collection_writes": self.edits_enabled,
                 "native_workspace": bool(getattr(self, "native_available", False) and
                                          source_exists and self.collection_path.suffix == ".anki2"),
-                "semantic_search": bool(getattr(self, "native_available", False) and
+                "vector_search": vectors,
+                "semantic_search": bool((vectors and vectors["available"]) or getattr(self, "native_available", False) and
                                         (self.db_path.parent / "embeddings.jsonl").is_file()),
                 "snapshot_at": meta.get("snapshot_at"),
                 "card_states_available": meta.get("card_states_available") == "1",
@@ -176,7 +179,7 @@ class RetrievalService:
                     clauses.append("notes_fts MATCH ?")
                     params.append(parsed.fts)
                     # Prefer the tested fact over a passing mention in extra text/tags.
-                    score = "bm25(notes_fts, 0, 5, 3, 0.5, 1)"
+                    score = search.BM25
                     excerpt = "snippet(notes_fts, -1, '', '', ' … ', 36)"
                 if not clauses:
                     raise ValueError("Use keywords, a tag filter, a GUID, or an exact_tags filter.")

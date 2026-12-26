@@ -21,10 +21,10 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterator
 
 
 # Anki cloze syntax: {{c1::answer}} or {{c1::answer::hint}}
@@ -68,9 +68,6 @@ class Note:
             json.dumps(self.extras_html, ensure_ascii=False),
             self.tags_raw,
         )
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 class _HTMLToText(HTMLParser):
@@ -256,24 +253,27 @@ def _open_anki_collection(path: str | Path) -> tuple[sqlite3.Connection, Path]:
     # SQLite's backup API captures a coherent view including the WAL. Copying
     # the database and WAL separately races Anki's writes/checkpoints.
     try:
-        with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
+        with closing(read_collection(src)) as source, \
                 closing(sqlite3.connect(tmp)) as target:
             source.backup(target)
+        return read_collection(tmp), tmpdir
     except Exception:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise
-    con = sqlite3.connect(str(tmp))
-    # Anki indexes use a custom "unicase" collation that bare sqlite3 lacks;
-    # register a stand-in so queries against notetypes/fields don't error.
+
+
+def read_collection(path: str | Path) -> sqlite3.Connection:
+    """Read live Anki data, including its WAL. Use BEGIN for a multi-query snapshot."""
+    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    # Anki indexes use a custom collation that bare SQLite lacks.
     con.create_collation("unicase", lambda a, b: (a > b) - (a < b))
     con.row_factory = sqlite3.Row
-    return con, tmpdir
+    return con
 
 
 def list_anki_decks(path: str | Path, *, include_subdecks: bool = False) -> list[str]:
-    """Return the distinct top-level deck names in a collection (for messages)."""
-    con, tmpdir = _open_anki_collection(path)
-    try:
+    """A single read sees a consistent deck list without copying the collection."""
+    with closing(read_collection(path)) as con:
         roots = {
             r["name"].replace(_ANKI_FIELD_SEP, "::") if include_subdecks else r["name"].split(_ANKI_FIELD_SEP, 1)[0]
             for r in con.execute("SELECT name FROM decks")
@@ -281,9 +281,75 @@ def list_anki_decks(path: str | Path, *, include_subdecks: bool = False) -> list
         if not include_subdecks:
             roots.discard("Default")
         return sorted(roots)
-    finally:
-        con.close()
-        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@dataclass
+class AnkiRows:
+    """Raw inputs shared by full indexing and review-only refreshes."""
+    fields: dict[int, dict[int, str]]
+    decks: dict[int, str]
+    notes: sqlite3.Cursor
+    cards: sqlite3.Cursor
+    states_available: bool
+
+    def matches_notes(self, cache: sqlite3.Connection) -> bool:
+        """Check the actual ordered fields and tags, including edits within one second."""
+        stored = {guid: (nid, tags, raw) for guid, nid, tags, raw in cache.execute(
+            "SELECT guid, nid, tags_raw, fields_html FROM notes"
+        )}
+        if not stored:
+            return False
+        for row in self.notes:
+            names = self.fields.get(row["mid"], {})
+            parts = (row["flds"] or "").split(_ANKI_FIELD_SEP)
+            # A missing field definition or an ignored field in the first position
+            # can affect positional front/back selection. Reparse those layouts.
+            if len(names) != len(parts) or names.get(0) in _SKIP_FIELD_NAMES:
+                return False
+            raw = json.dumps(named_fields(names, parts), ensure_ascii=False)
+            if stored.pop(row["guid"], None) != (row["nid"], (row["tags"] or "").strip(), raw):
+                return False
+        return not stored
+
+
+def anki_rows(con: sqlite3.Connection, deck_name: str | None) -> AnkiRows:
+    fields: dict[int, dict[int, str]] = {}
+    for r in con.execute("SELECT ntid, ord, name FROM fields"):
+        fields.setdefault(r["ntid"], {})[r["ord"]] = r["name"]
+    decks = {
+        r["id"]: r["name"].replace(_ANKI_FIELD_SEP, "::")
+        for r in con.execute("SELECT id, name FROM decks")
+    }
+    state_names = ("id", "ord", "queue", "type", "reps", "lapses")
+    columns = {r["name"] for r in con.execute("PRAGMA table_info(cards)")}
+    states_available = set(state_names) <= columns
+    card_select = "SELECT n.guid AS guid, c.did AS did"
+    if states_available:
+        card_select += ", " + ", ".join(f"c.{name}" for name in state_names)
+        card_select += ", c.ivl" if "ivl" in columns else ", NULL AS ivl"
+    card_select += " FROM notes n JOIN cards c ON c.nid = n.id"
+    note_select = "SELECT id AS nid, guid, flds, tags, mid FROM notes"
+    ids = []
+    if deck_name:
+        needle = deck_name.strip()
+        ids = [i for i, name in decks.items() if name == needle or name.startswith(needle + "::")]
+        if not ids:
+            roots = sorted({name.split("::", 1)[0] for name in decks.values()} - {"Default"})
+            raise ValueError(
+                f"No Anki deck named {deck_name!r}. Available decks: "
+                + ", ".join(repr(x) for x in roots)
+            )
+        placeholders = ",".join("?" * len(ids))
+        # Deduplicate integer note IDs before reading potentially large HTML fields.
+        note_select += f" WHERE id IN (SELECT nid FROM cards WHERE did IN ({placeholders}))"
+        card_select += f" WHERE c.did IN ({placeholders})"
+    return AnkiRows(fields, decks, con.execute(note_select, ids), con.execute(card_select, ids),
+                    states_available)
+
+
+def named_fields(names: dict[int, str], parts: list[str]) -> dict[str, str]:
+    return {names.get(i, str(i)): value for i, value in enumerate(parts)
+            if names.get(i, str(i)) not in _SKIP_FIELD_NAMES}
 
 
 def _map_fields(names: dict[int, str], parts: list[str]) -> tuple[str, str, list[str]]:
@@ -330,80 +396,25 @@ def iter_notes_anki2(
     """
     con, tmpdir = _open_anki_collection(path)
     try:
-        # field name keyed by (notetype id, ord)
-        fields: dict[int, dict[int, str]] = {}
-        for r in con.execute("SELECT ntid, ord, name FROM fields"):
-            fields.setdefault(r["ntid"], {})[r["ord"]] = r["name"]
-
-        # Deck display name (with "::" between levels) keyed by deck id.
-        deck_name_by_id = {
-            r["id"]: r["name"].replace(_ANKI_FIELD_SEP, "::")
-            for r in con.execute("SELECT id, name FROM decks")
-        }
-        state_names = ("id", "ord", "queue", "type", "reps", "lapses")
-        card_columns = {r["name"] for r in con.execute("PRAGMA table_info(cards)")}
-        states_available = set(state_names) <= card_columns
-        card_select = "SELECT n.guid AS guid, c.did AS did"
-        if states_available:
-            card_select += ", " + ", ".join(f"c.{name} AS {name}" for name in state_names)
-            if "ivl" in card_columns:
-                card_select += ", c.ivl AS ivl"
-        card_select += " FROM notes n JOIN cards c ON c.nid = n.id"
-
-        if deck_name:
-            needle = deck_name.strip().replace("::", _ANKI_FIELD_SEP)
-            deck_ids = [
-                r["id"]
-                for r in con.execute("SELECT id, name FROM decks")
-                if r["name"] == needle or r["name"].startswith(needle + _ANKI_FIELD_SEP)
-            ]
-            if not deck_ids:
-                roots = sorted(
-                    {
-                        r["name"].split(_ANKI_FIELD_SEP, 1)[0]
-                        for r in con.execute("SELECT name FROM decks")
-                    }
-                    - {"Default"}
-                )
-                raise ValueError(
-                    f"No Anki deck named {deck_name!r}. Available decks: "
-                    + ", ".join(repr(x) for x in roots)
-                )
-            ph = ",".join("?" * len(deck_ids))
-            query = (
-                "SELECT DISTINCT n.id AS nid, n.guid, n.flds, n.tags, n.mid "
-                "FROM notes n JOIN cards c ON c.nid = n.id "
-                f"WHERE c.did IN ({ph})"
-            )
-            rows = con.execute(query, deck_ids).fetchall()
-            card_rows = con.execute(
-                card_select + f" WHERE c.did IN ({ph})",
-                deck_ids,
-            )
-        else:
-            rows = con.execute(
-                "SELECT id AS nid, guid, flds, tags, mid FROM notes"
-            ).fetchall()
-            card_rows = con.execute(card_select)
-
+        data = anki_rows(con, deck_name)
         # Map each note guid -> the set of deck paths its cards live in (scoped
         # to the selected deck subtree when deck_name is given).
         decks_by_guid: dict[str, set[str]] = {}
         cards_by_guid: dict[str, list[dict]] = {}
-        for cr in card_rows:
-            nm = deck_name_by_id.get(cr["did"])
+        for cr in data.cards:
+            nm = data.decks.get(cr["did"])
             if nm:
                 decks_by_guid.setdefault(cr["guid"], set()).add(nm)
-            if states_available:
+            if data.states_available:
                 cards_by_guid.setdefault(cr["guid"], []).append({
                     "card_id": cr["id"], "ordinal": cr["ord"], "deck": nm or "",
                     "queue": cr["queue"], "type": cr["type"],
                     "reviews": cr["reps"], "lapses": cr["lapses"],
-                    "interval_days": cr["ivl"] if "ivl" in card_columns else None,
+                    "interval_days": cr["ivl"],
                 })
 
-        for r in rows:
-            names = fields.get(r["mid"], {})
+        for r in data.notes:
+            names = data.fields.get(r["mid"], {})
             parts = (r["flds"] or "").split(_ANKI_FIELD_SEP)
             front_raw, back_raw, extras_raw = _map_fields(names, parts)
             guid = (r["guid"] or "").strip()
@@ -421,9 +432,8 @@ def iter_notes_anki2(
                 tags=split_tags(tags_raw),
                 decks=sorted(decks_by_guid.get(guid, ())),
                 nid=int(r["nid"] or 0),
-                fields_html={names.get(i, str(i)): value for i, value in enumerate(parts)
-                             if names.get(i, str(i)) not in _SKIP_FIELD_NAMES},
-                cards=cards_by_guid.get(guid, []) if states_available else None,
+                fields_html=named_fields(names, parts),
+                cards=cards_by_guid.get(guid, []) if data.states_available else None,
             )
     finally:
         con.close()
@@ -448,11 +458,3 @@ def iter_deck_notes(path: str | Path, deck_name: str | None = None) -> Iterator[
         yield from iter_notes_anki2(p, deck_name=deck_name)
     else:
         yield from iter_notes(p)
-
-
-def collect_tag_counts(notes: Iterable[Note]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for n in notes:
-        for t in n.tags:
-            counts[t] = counts.get(t, 0) + 1
-    return counts

@@ -214,43 +214,9 @@ def reset_conn() -> None:
 # Fast search
 # ---------------------------------------------------------------------------
 
+# Match the fact tested on the front before passing mentions in tags and extras.
+BM25 = "bm25(notes_fts, 0, 5, 3, 0.5, 1)"
 SNIPPET_SQL = "snippet(notes_fts, {col}, '<mark>', '</mark>', ' … ', 16)"
-
-
-def _tags_by_guid(
-    con: sqlite3.Connection, guids: list[str]
-) -> dict[str, list[str]]:
-    """Batch-fetch the tag list for many notes in one (chunked) query."""
-    out: dict[str, list[str]] = {}
-    if not guids:
-        return out
-    for i in range(0, len(guids), 900):   # stay under SQLite's variable cap
-        chunk = guids[i : i + 900]
-        placeholders = ",".join("?" * len(chunk))
-        for r in con.execute(
-            f"SELECT guid, tag FROM note_tags WHERE guid IN ({placeholders})",
-            chunk,
-        ):
-            out.setdefault(r["guid"], []).append(r["tag"])
-    return out
-
-
-def _decks_by_guid(
-    con: sqlite3.Connection, guids: list[str]
-) -> dict[str, list[str]]:
-    """Batch-fetch the deck path(s) for many notes in one (chunked) query."""
-    out: dict[str, list[str]] = {}
-    if not guids:
-        return out
-    for i in range(0, len(guids), 900):
-        chunk = guids[i : i + 900]
-        placeholders = ",".join("?" * len(chunk))
-        for r in con.execute(
-            f"SELECT guid, deck FROM note_decks WHERE guid IN ({placeholders})",
-            chunk,
-        ):
-            out.setdefault(r["guid"], []).append(r["deck"])
-    return out
 
 
 def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
@@ -285,18 +251,7 @@ def _hydrate(con: sqlite3.Connection, guids: list[str]) -> dict[str, dict]:
     return out
 
 
-def fast_search(query: str, *, limit: int = 50, **filters) -> list[dict]:
-    """Bounded retrieval for Tutor, AI assist and Deep search."""
-    return search_page(query, limit=limit, **filters)["results"]
-
-
-def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = False,
-                tags: Iterable[str] = (), exact_tags: Iterable[str] = (),
-                any_tags: Iterable[str] = (), any_keywords: Iterable[str] = (),
-                deck: str = "", state: str = "", question_tags: list[str] | None = None) -> dict:
-    """Apply all filters in SQLite before ranking and pagination."""
-    con = get_conn()
-    parsed = parse_query(query)
+def _conditions(parsed, deck, state, tags, exact_tags, any_tags, question_tags):
     where, args = [], []
     if parsed.guid_prefix:
         where.append("n.guid LIKE ? ESCAPE char(92)")
@@ -330,6 +285,105 @@ def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = F
                      ",".join("?" * len(question_tags)) + "))")
         args.extend(question_tags)
 
+    return where, args
+
+
+_LOCAL_OPERATOR = re.compile(
+    r"\b(?:" + "|".join(sorted(_FIELD_PREFIXES | {"guid", "nid", "tag", "deck"})) + r"):", re.I
+)
+
+
+def plain_semantic_query(query):
+    return '"' not in query and not _LOCAL_OPERATOR.search(query)
+
+
+def _neighbors(con, where, args, *, query="", guid="", limit=40, usage=None):
+    # Desktop has a live index. The MCP tool opens its own read-only snapshot.
+    from . import semantic
+    index = semantic.current()
+    if not index or not index.enabled or not index.rows:
+        return []
+    allowed = None
+    if where:
+        allowed = {r[0] for r in con.execute("SELECT n.guid FROM notes n WHERE " + " AND ".join(where), args)}
+    try:
+        matches = index.nearest(query=query, guid=guid, allowed=allowed, limit=limit, usage=usage)
+        return matches if semantic.current() is index else []
+    except Exception:
+        # Network outages never prevent local keyword retrieval or tutoring.
+        return []
+
+
+def focus_query(text: str, limit=10) -> str:
+    """Bound pasted prose and keep short acronyms while dropping common prompt words."""
+    words = re.findall(r"[^\W_]+", text[:2000], flags=re.UNICODE)
+    skip = {"the", "and", "for", "are", "with", "this", "that", "from", "can", "what",
+            "how", "why", "does", "which", "these", "when", "would", "should", "between",
+            "explain", "please", "difference", "card", "answer", "most", "following"}
+    terms = dict.fromkeys(w for w in words if (len(w) >= 3 or w.isupper())
+                          and w.casefold() not in skip and not w.isdigit())
+    return " ".join(list(terms)[:limit] or words[:limit])
+
+
+def related_notes(guid, deck="", limit=3, *, text=""):
+    # Reuse the current card's vector without paying for a new embedding.
+    # A deck without a vector for this card still gets a local keyword search.
+    from . import semantic
+    index = semantic.current()
+    if index and index.enabled and guid in index.rows:
+        where, args = _conditions(parse_query(""), deck, "", (), (), (), None)
+        con = get_conn()
+        ids = _neighbors(con, where, args, guid=guid, limit=limit)
+        if ids:
+            notes = _hydrate(con, ids)
+            return [notes[g] for g in ids if g in notes]
+    query = focus_query(text)
+    if not query:
+        return []
+    hits = fast_search(query, deck=deck, limit=limit + 1)
+    return [n for n in hits if n["guid"] != guid][:limit]
+
+
+def fuse_ranks(lexical, neighbors):
+    # Reciprocal rank fusion needs no calibration between BM25 and cosine.
+    # Rank IDs before pagination so a note present in both lists appears once.
+    scores = {}
+    for ranking in (lexical, neighbors):
+        for position, guid in enumerate(ranking):
+            scores[guid] = scores.get(guid, 0.) + 1 / (60 + position)
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def _fuse(con, lexical, neighbors, offset, limit, broadened):
+    lexical = list(lexical)
+    similar_only = set(neighbors).difference(lexical)
+    ranking = fuse_ranks(lexical, neighbors)
+    ids = ranking[offset:offset + limit]
+    notes = _hydrate(con, ids)
+    return {"results": [dict(notes[g], semantic_only=g in similar_only, match_by_meaning=g in neighbors)
+                        for g in ids if g in notes],
+            "semantic": True, "total": len(ranking), "broadened": broadened}
+
+
+def fast_search(query: str, *, limit: int = 50, **filters) -> list[dict]:
+    """Bounded retrieval for Tutor, AI assist and Deep search."""
+    return search_page(query, limit=limit, **filters)["results"]
+
+
+def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = False,
+                tags: Iterable[str] = (), exact_tags: Iterable[str] = (),
+                any_tags: Iterable[str] = (), any_keywords: Iterable[str] = (),
+                deck: str = "", state: str = "", question_tags: list[str] | None = None,
+                semantic_query: str = "", embedding_usage=None) -> dict:
+    """Apply all filters in SQLite before ranking and pagination."""
+    con = get_conn()
+    parsed = parse_query(query)
+    where, args = _conditions(parsed, deck, state, tags, exact_tags, any_tags, question_tags)
+    extra = []
+    if (semantic_query and question_tags is None and not parsed.guid_prefix
+            and not parsed.tag_filters and plain_semantic_query(semantic_query)):
+        extra = _neighbors(con, where, args, query=semantic_query, usage=embedding_usage)
+
     fts = parsed.fts
     parts = [_sanitize_fts_token(str(kw).strip()) for kw in any_keywords if str(kw).strip()]
     terms = [f"({t})" if " " in t else t for t in parts if t]
@@ -337,14 +391,17 @@ def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = F
         group = "(" + " OR ".join(terms) + ")"
         fts = f"({fts}) AND {group}" if fts else group
     if not fts and not where:
+        if extra:
+            return _fuse(con, [], extra, offset, limit, False)
         return {"results": [], "total": 0, "broadened": False}
     fields = "n.guid, n.nid"
+    rank = BM25
     source = " FROM notes n"
     if fts:
         source += " JOIN notes_fts ON notes_fts.guid=n.guid"
         where.append("notes_fts MATCH ?")
         args.append(fts)
-        fields += (f", bm25(notes_fts) AS score, {SNIPPET_SQL.format(col=1)} AS snippet_front,"
+        fields += (f", {rank} AS score, {SNIPPET_SQL.format(col=1)} AS snippet_front,"
                    f" {SNIPPET_SQL.format(col=2)} AS snippet_back")
     else:
         fields += ", 0.0 AS score, '' AS snippet_front, '' AS snippet_back"
@@ -352,15 +409,24 @@ def search_page(query: str, *, limit: int = 30, offset: int = 0, count: bool = F
     sql = "SELECT " + fields + base + " ORDER BY score, n.guid LIMIT ? OFFSET ?"
     def fetch():
         return con.execute(sql, [*args, limit, offset]).fetchall()
+    # Hybrid mode only needs the ranked GUIDs until the final page is known.
+    if extra:
+        order = rank + ", n.guid" if fts else "n.guid"
+        sql = "SELECT n.guid" + base + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+        def fetch_ranked():
+            return con.execute(sql, [*args, -1 if count else max(80, limit + offset), 0]).fetchall()
+        fetch = fetch_ranked
     rows = fetch()
     broadened = False
-    if (not rows and fts and not terms and ":(" not in fts
-            and (not offset or not con.execute("SELECT 1" + base + " LIMIT 1", args).fetchone())):
+    if (not rows and fts and not terms and ":(" not in fts and '"' not in query
+            and (extra or not offset or not con.execute("SELECT 1" + base + " LIMIT 1", args).fetchone())):
         relaxed = re.sub(r'"\s+"', '" OR "', fts)
         if relaxed != fts:
             args[-1] = relaxed
             rows = fetch()
             broadened = bool(rows)
+    if extra:
+        return _fuse(con, (r["guid"] for r in rows), extra, offset, limit, broadened)
     notes = _hydrate(con, [r["guid"] for r in rows])
     out = {"results": [{**notes[r["guid"]], **dict(r)} for r in rows], "broadened": broadened}
     if count:
@@ -415,8 +481,13 @@ def notes_by_nids(nids: list[int]) -> dict[int, dict]:
     return {nid: full[g] for nid, g in guid_by_nid.items() if g in full}
 
 
-def get_note(guid: str) -> dict | None:
+def get_note(guid: str, *, deck: str = "", tags=(), exact_tags=()) -> dict | None:
     con = get_conn()
+    if deck or tags or exact_tags:
+        where, args = _conditions(parse_query(""), deck, "", tags, exact_tags, (), None)
+        if where and not con.execute("SELECT 1 FROM notes n WHERE n.guid=? AND " + " AND ".join(where),
+                                     [guid, *args]).fetchone():
+            return None
     full = _hydrate(con, [guid])
     return full.get(guid)
 
@@ -513,60 +584,6 @@ def find_tags(substring: str, limit: int = 25) -> list[dict]:
         (f"%{esc}%", max(1, min(limit, 60))),
     ).fetchall()
     return [{"tag": r["tag"], "count": int(r["count"])} for r in rows]
-
-
-def tags_with_segment(segment: str) -> list[str]:
-    """Every tag that has `segment` as one whole `::` level (case-insensitive),
-    e.g. "#B&B" -> "#Study_Step1::#B&B::10_GI::01_Anatomy", ..."""
-    s = (segment or "").strip()
-    if not s:
-        return []
-    esc = _like_escape(s)
-    rows = get_conn().execute(
-        "SELECT tag FROM tags WHERE tag LIKE ? ESCAPE '\\' COLLATE NOCASE "
-        "OR tag LIKE ? ESCAPE '\\' COLLATE NOCASE "
-        "OR tag LIKE ? ESCAPE '\\' COLLATE NOCASE OR tag = ? COLLATE NOCASE",
-        (f"%::{esc}::%", f"{esc}::%", f"%::{esc}", s),
-    ).fetchall()
-    return [r["tag"] for r in rows]
-
-
-def tags_in_deck(deck: str) -> set[str]:
-    """Every tag on a note that has a card in `deck` or its subdecks."""
-    deck = (deck or "").strip()
-    if not deck:
-        return set()
-    rows = get_conn().execute(
-        "SELECT DISTINCT nt.tag FROM note_tags nt JOIN note_decks nd ON nd.guid = nt.guid "
-        "WHERE nd.deck = ? OR nd.deck LIKE ? ESCAPE '\\'",
-        (deck, _like_escape(deck) + "::%"),
-    )
-    return {r["tag"] for r in rows}
-
-
-def notes_under_tags(prefixes: Iterable[str], deck: str = "") -> list[dict]:
-    """Every note tagged with one of `prefixes` or anything beneath it (exact
-    `::` levels, so "X::GI" does not also match "X::GI_Extra"), optionally
-    limited to a deck subtree. Unranked, ordered by note id."""
-    prefixes = [p for p in (str(p).strip() for p in prefixes) if p]
-    if not prefixes:
-        return []
-    clauses, params = [], []
-    for p in prefixes:
-        clauses.append("(tag = ? OR tag LIKE ? ESCAPE '\\')")
-        params += [p, _like_escape(p) + "::%"]
-    con = get_conn()
-    guids = [r["guid"] for r in con.execute(
-        f"SELECT DISTINCT guid FROM note_tags WHERE {' OR '.join(clauses)}", params)]
-    deck = (deck or "").strip()
-    if deck and guids:
-        decks = _decks_by_guid(con, guids)
-        guids = [g for g in guids
-                 if any(d == deck or d.startswith(deck + "::") for d in decks.get(g, []))]
-    notes = []
-    for i in range(0, len(guids), 500):
-        notes.extend(_hydrate(con, guids[i:i + 500]).values())
-    return sorted(notes, key=lambda n: n.get("nid") or 0)
 
 
 def tag_children(prefix: str = "", limit: int = 80) -> list[dict]:

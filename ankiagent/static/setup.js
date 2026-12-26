@@ -1,15 +1,16 @@
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="setup-token"]').content;
-const providerNames = ["groq", "openrouter"];
-let providers = {}, savedKeys = {}, keyTestRequests = {groq: 0, openrouter: 0};
-let selectedPath = "", loadingDeck = 0, waitingForDeck = false, polling = null;
+const providerNames = ["openrouter"];
+let providers = {}, savedKeys = {}, keyTestRequests = {openrouter: 0};
+let selectedPath = "", loadingDeck = 0, waitingForDeck = false;
+let setupAmbient = false, setupSemantic = false;
 
 function updateKeyFields() {
   for (const provider of providerNames) {
     const input = $(`${provider}-key`);
     const info = providers[provider];
-    input.placeholder = savedKeys[provider] ? "Key saved. Leave blank to keep it." : `Optional — paste your ${info.prefix}… key`;
-    if (!input.value) fieldStatus(`${provider}-status`, savedKeys[provider] ? `${info.label} key saved.` : "");
+    input.placeholder = savedKeys[provider] ? "Key saved. Leave blank to keep it." : `${info.prefix}…`;
+    if (!input.value) fieldStatus(`${provider}-status`, savedKeys[provider] ? "Key saved. Leave blank to keep it." : "");
   }
 }
 
@@ -27,6 +28,7 @@ function status(text, error = false) {
   $("status").hidden = !text;
   $("status").textContent = text;
   $("status").className = error ? "error" : "";
+  if (text) $("status").scrollIntoView?.({block: "nearest"});
 }
 function fieldStatus(id, text, error = false) {
   $(id).textContent = text; $(id).className = `field-status${error ? " error" : ""}`;
@@ -37,6 +39,7 @@ function option(select, value, label) {
 async function chooseCollection(path, savedDeck = "") {
   const request = ++loadingDeck;
   selectedPath = path;
+  $("profile-help").textContent = "";
   $("collection-path").value = path;
   $("deck").disabled = true;
   $("deck").replaceChildren(); option($("deck"), "", "Loading decks…");
@@ -49,8 +52,7 @@ async function chooseCollection(path, savedDeck = "") {
     data.decks.forEach((name) => option($("deck"), name, name.replaceAll("::", " › ")));
     $("deck").value = data.decks.includes(savedDeck) ? savedDeck : "";
     $("deck").disabled = false;
-    $("profile-help").textContent = "Collection found. Your decks are ready to choose.";
-    fieldStatus("deck-status", `${data.decks.length} decks available. Your Anki collection will not be changed.`);
+    fieldStatus("deck-status", "Your selection includes all subdecks.");
   } catch (error) {
     if (request !== loadingDeck) return;
     $("deck").replaceChildren(); option($("deck"), "", "Choose another collection");
@@ -65,33 +67,54 @@ function fillProfiles(data) {
   if (saved && !profiles.some((profile) => profile.path === saved)) option($("profile"), saved, "Saved collection");
   const path = saved || (profiles.length === 1 ? profiles[0].path : "");
   if (path) { $("profile").value = path; chooseCollection(path, data.config.deck_name); }
-  else $("profile-help").textContent = "Open Anki and sync your cards, then click Refresh. Or browse to your collection.anki2 file.";
+  else {
+    clearCollection();
+    $("profile-help").textContent = profiles.length ? "Choose the profile you use for reviews in Anki." :
+      "Open Anki and sync your cards, then click Refresh. Or browse to your collection.anki2 file.";
+  }
+}
+function clearCollection() {
+  ++loadingDeck;
+  selectedPath = "";
+  $("collection-path").value = "";
+  $("deck").disabled = true;
+  $("deck").replaceChildren();
+  option($("deck"), "", "Choose an Anki profile first");
+  fieldStatus("deck-status", "");
 }
 async function checkState(initial = false) {
   try {
     const data = await api("state");
     providers = data.providers;
     savedKeys = data.saved_keys;
-    if (initial) {
+    if (data.status === "indexing") {
+      $("setup-form").hidden = true;
+      $("setup-fields").disabled = true;
+      status("Preparing your deck… Keep this window open. Tutor will open automatically.");
+      waitingForDeck = true;
+      setTimeout(() => checkState(), 500);
+      return;
+    }
+    if (data.status === "ready" && (waitingForDeck || window.location.pathname !== "/setup")) {
+      const next = "/?mode=tutor" + (setupAmbient ? "&settings=ambient" : "");
+      window.location.replace(next + (setupSemantic ? "&semantic=preview" : ""));
+      return;
+    }
+    $("setup-form").hidden = false;
+    $("setup-fields").disabled = false;
+    $("back").hidden = data.status !== "ready";
+    if (initial || waitingForDeck) {
       updateKeyFields();
       fillProfiles(data);
       $("enable-hotkey").checked = data.config.enable_hotkey === true;
-
     }
-    if (data.status === "indexing") {
-      $("setup-fields").disabled = true;
-      status("Preparing your deck… Large decks may take a moment. You can leave this window open.");
-      waitingForDeck = true;
-      polling = setTimeout(() => checkState(), 500);
-    } else if (data.status === "ready") {
-      if (waitingForDeck || window.location.pathname !== "/setup") window.location.replace("/?mode=tutor");
-      else { $("back").hidden = false; $("setup-fields").disabled = false; }
-    } else {
-      waitingForDeck = false;
-      $("setup-fields").disabled = false;
-      if (data.message) status(data.message, true);
-    }
-  } catch (error) { $("setup-fields").disabled = false; status(error.message, true); }
+    waitingForDeck = false;
+    status(data.message || "", !!data.message);
+  } catch (error) {
+    $("setup-form").hidden = false;
+    $("setup-fields").disabled = false;
+    status(error.message, true);
+  }
 }
 for (const provider of providerNames) {
   $(`${provider}-show`).addEventListener("click", () => {
@@ -121,31 +144,48 @@ for (const provider of providerNames) {
 }
 $("profile").addEventListener("change", () => {
   if ($("profile").value) chooseCollection($("profile").value);
-  else {
-    ++loadingDeck; selectedPath = ""; $("deck").disabled = true;
-    $("deck").replaceChildren(); option($("deck"), "", "Choose an Anki profile first");
+  else clearCollection();
+});
+function selectFile(path) {
+  if (!path) return;
+  if (!Array.from($("profile").options).some(item => item.value === path)) {
+    option($("profile"), path, "Selected collection");
+  }
+  $("profile").value = path;
+  return chooseCollection(path);
+}
+$("use-path").addEventListener("click", () => selectFile($("collection-path").value.trim()));
+$("collection-path").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("use-path").click();
   }
 });
-$("use-path").addEventListener("click", () => chooseCollection($("collection-path").value.trim()));
-$("refresh-profiles").addEventListener("click", () => checkState(true));
+$("refresh-profiles").addEventListener("click", async () => {
+  $("refresh-profiles").disabled = true;
+  try { await checkState(true); }
+  finally { $("refresh-profiles").disabled = false; }
+});
 $("browse").addEventListener("click", async () => {
-  const path = await window.pywebview.api.choose_collection();
-  if (path) { option($("profile"), path, "Selected collection"); $("profile").value = path; chooseCollection(path); }
+  try { await selectFile(await window.pywebview.api.choose_collection()); }
+  catch { status("Couldn’t open the file picker. Enter your collection path under Anki profile.", true); }
 });
 const nativeReady = () => { if (window.pywebview?.api) $("browse").hidden = false; };
 window.addEventListener("pywebviewready", nativeReady); nativeReady();
 $("setup-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!selectedPath || $("deck").disabled) { status("Choose a readable Anki collection first.", true); return; }
   const keys = Object.fromEntries(providerNames.map(p => [p, $(`${p}-key`).value.trim()]));
   if (!providerNames.some(p => keys[p] || savedKeys[p])) {
-    status("Add at least one API key: Groq or OpenRouter.", true); return;
+    status("Add your OpenRouter API key.", true); return;
   }
-  $("setup-fields").disabled = true; status("Saving your settings…");
+  if (!selectedPath || $("deck").disabled) { status("Choose a readable Anki collection first.", true); return; }
+  setupAmbient = $("setup-ambient").checked;
+  setupSemantic = $("setup-semantic").checked;
+  $("setup-fields").disabled = true; status("Checking your settings…");
   try {
     await api("save", {keys, path: selectedPath, deck: $("deck").value, enable_hotkey: $("enable-hotkey").checked});
     providerNames.forEach(p => { $(`${p}-key`).value = ""; ++keyTestRequests[p]; });
-    waitingForDeck = true; checkState();
+    waitingForDeck = true; await checkState();
   } catch (error) { $("setup-fields").disabled = false; status(error.message, true); }
 });
 checkState(true);

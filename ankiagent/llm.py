@@ -7,7 +7,7 @@ Agentic chat (multi-turn, tool-using loop):
   follow-up questions have context. Each unique card it observes gets a
   stable `[N]` reference so the final answer can cite it.
 
-Provider and model are configured in .env (see llm_client.py).
+OpenRouter model selection is configured in llm_client.py.
 """
 
 from __future__ import annotations
@@ -20,7 +20,8 @@ from types import SimpleNamespace
 from typing import Iterable
 
 from . import search
-from .llm_client import MODEL, get_client, get_model, get_provider, request_kwargs, reasoning_kwargs, reasoning_output_kwargs
+from .tutor_usage import TutorUsage, estimate_input, output_chars, reported_usage
+from .llm_client import get_client, get_model, request_kwargs, reasoning_kwargs
 
 RERANK_TIMEOUT = 20.0
 
@@ -80,7 +81,7 @@ def _human_wait(seconds: float) -> str:
 
 
 def _rate_limit_message(error: Exception, model: str, wait: float | None) -> str:
-    provider = {"groq": "Groq", "openrouter": "OpenRouter", "openai": "OpenAI"}[get_provider(model)]
+    provider = "OpenRouter"
     when = f" Try again in about {_human_wait(wait)}," if wait else " Try again later,"
     if _DAILY_RE.search(str(error)):
         what = f"{provider}'s daily token limit for {model} is used up."
@@ -92,7 +93,7 @@ def _rate_limit_message(error: Exception, model: str, wait: float | None) -> str
 def _create(client, *, cancelled=None, on_wait=None, **kwargs):
     """chat.completions.create that waits out short per-minute rate limits.
 
-    Free Groq tiers cap tokens per minute, and a card-finding run makes many
+    Some providers cap tokens per minute, and a card-finding run makes many
     calls in a row. On a 429 asking for a short wait ("try again in 1.1s")
     we wait and resend, telling `on_wait` so the UI can show it. A daily
     cap or a long wait raises RateLimitExhausted at once instead.
@@ -135,15 +136,20 @@ def _sleep(seconds: float, cancelled=None) -> None:
 
 
 def _wait_step(seconds: float, model: str | None = None) -> dict:
-    provider = {"groq": "Groq", "openrouter": "OpenRouter", "openai": "OpenAI"}[get_provider(model)]
+    provider = "OpenRouter"
     return {"type": "tool",
             "text": f"{provider} rate limit reached; waiting {_human_wait(seconds)} before continuing…"}
 
 
-def _chat_completion(client, *, emit=None, cancelled=None, iteration=1, **kwargs):
+def _chat_completion(client, *, emit=None, cancelled=None, iteration=1, usage=None, **kwargs):
     """Consume provider deltas while assembling the normal tool-loop response."""
+    prompt_size = estimate_input(kwargs) if usage else 0
     if emit is None:
-        return _create(client, cancelled=cancelled, **kwargs)
+        response = _create(client, cancelled=cancelled, **kwargs)
+        if usage:
+            length = output_chars(response.choices[0].message) if response.choices else 0
+            usage.report(prompt_size, length, reported_usage(response), final=True)
+        return response
     _check_cancelled(cancelled)
     emit({"event": "round", "iteration": iteration})
     stream = _create(client, cancelled=cancelled, stream=True,
@@ -151,9 +157,19 @@ def _chat_completion(client, *, emit=None, cancelled=None, iteration=1, **kwargs
     content, reasoning, tools = [], [], {}
     reasoning_details = []
     finish_reason = None
+    reported = None
+    length = 0
+    next_update = 1
     try:
+        if usage:
+            # A reviewer can advance before the first output token arrives.
+            usage.report(prompt_size, 0)
         for chunk in stream:
             _check_cancelled(cancelled)
+            # Some providers put usage on a separate final chunk with no
+            # choices. Keep the last snapshot and charge this call only once.
+            if usage:
+                reported = reported_usage(chunk) or reported
             if getattr(chunk, "error", None):
                 # OpenRouter can report an error inside an already-open stream.
                 raise RuntimeError("The model provider interrupted the response.")
@@ -164,6 +180,13 @@ def _chat_completion(client, *, emit=None, cancelled=None, iteration=1, **kwargs
             details = getattr(delta, "reasoning_details", None) or []
             _merge_reasoning_details(reasoning_details, details)
             thought = _reasoning_text(delta)
+            if usage:
+                length += output_chars(delta)
+                if thought and not getattr(delta, "reasoning", None):
+                    length += len(thought)
+                if length >= next_update:
+                    usage.report(prompt_size, length, reported)
+                    next_update = length + 32
             if isinstance(thought, str) and thought:
                 reasoning.append(thought)
                 emit({"event": "reasoning_delta", "text": thought, "iteration": iteration})
@@ -195,6 +218,8 @@ def _chat_completion(client, *, emit=None, cancelled=None, iteration=1, **kwargs
         close = getattr(stream, "close", None)
         if close:
             close()
+        if usage and (reported or length or finish_reason):
+            usage.report(prompt_size, length, reported, final=True)
     message = SimpleNamespace(
         content="".join(content), reasoning="".join(reasoning), reasoning_details=reasoning_details,
         tool_calls=[SimpleNamespace(id=tool["id"], extra_content=tool.get("extra_content"), function=SimpleNamespace(
@@ -233,7 +258,7 @@ def _merge_reasoning_details(target: list, chunks: list) -> None:
                 existing[key] = value
 
 
-def _tool_message(message, tool_calls, model: str) -> dict:
+def _tool_message(message, tool_calls) -> dict:
     """Replay tool calls with the provider's unmodified reasoning/signature data."""
     result = {"role": "assistant", "content": message.content or "", "tool_calls": [
         {"id": tc.id, "type": "function",
@@ -241,7 +266,7 @@ def _tool_message(message, tool_calls, model: str) -> dict:
          **({"extra_content": tc.extra_content} if getattr(tc, "extra_content", None) else {})}
         for tc in tool_calls
     ]}
-    if get_provider(model) == "openrouter" and getattr(message, "reasoning_details", None):
+    if getattr(message, "reasoning_details", None):
         result["reasoning_details"] = message.reasoning_details
     return result
 
@@ -254,9 +279,9 @@ def _record_reasoning(message, steps: list[dict], iteration: int) -> None:
 
 
 def _normalize_citations(text: str) -> str:
-    """Coerce Unicode citation bracket variants to ASCII [n]."""
-    # Lenticular 【】, tortoise-shell 〔〕, and fullwidth square ［］ → [ ]
-    return re.sub(r"[【〔［]\s*(\d+)\s*[】〕］]", r"[\1]", text)
+    """Expand grouped card references before source attribution and Markdown rendering."""
+    return re.sub(r"[\[【〔［][ \t]*([0-9]{1,6}(?:[ \t]*,[ \t]*[0-9]{1,6})*)[ \t]*[\]】〕］]",
+                  lambda m: "".join(f"[{n.strip()}]" for n in m[1].split(",")), text)
 
 
 # Invisible / look-alike characters the model sometimes emits that render as
@@ -280,6 +305,56 @@ _SYMBOL_RE = re.compile(
     "⬀-⯿"            # misc symbols & arrows (⬛ ⬜ …)
     "☀-➿]"           # misc symbols & dingbats
 )
+
+
+_YIELD_HEADING = re.compile(
+    r"\A\s*(?:#{1,6}\s*)?[*_ ]*(?:high[ -]yield(?: points?)?|key takeaways?)"
+    r"[*_ ]*(?:[:–—-][*_ ]*|\r?\n|$)\s*", re.I,
+)
+
+
+_COMPARISON_HEADING = re.compile(r"^[ \t#*_]*tell[ \t]+them[ \t]+apart\b", re.I | re.M)
+_NEXT_SECTION = re.compile(r"^[ \t#*_]*(?:pharmacology|pathology|extra context|deck yield)\b", re.I | re.M)
+_COMPARISON_BULLET = re.compile(r"^[ \t]*(?:[-+*•]|\d+[.)])[ \t]+", re.M)
+
+
+def _split_ambient_stream(text: str) -> tuple[str, str]:
+    """Stream the explanation and clinical section, holding back a possibly split heading."""
+    heading = _COMPARISON_HEADING.search(text)
+    if heading:
+        return text[:heading.start()], text[heading.start():]
+    start = text.rfind("\n") + 1
+    candidate = text[start:].lstrip(" \t#*_").casefold()
+    if "tell them apart".startswith(candidate):
+        return text[:start], text[start:]
+    return text, ""
+
+
+def _check_ambient_comparison(answer: str, lookup_refs: set[int]) -> str:
+    """Keep the reviewed concept and each independently sourced alternative."""
+    heading = _COMPARISON_HEADING.search(answer)
+    if not heading:
+        return answer
+    following = _NEXT_SECTION.search(answer, heading.end())
+    end = following.start() if following else len(answer)
+    starts = [m.start() for m in _COMPARISON_BULLET.finditer(answer, heading.end(), end)]
+    allowed = lookup_refs | {1}
+    kept = []
+    for index, (start, stop) in enumerate(zip(starts, starts[1:] + [end])):
+        bullet = answer[start:stop]
+        refs = {int(n) for n in re.findall(r"\[([0-9]{1,6})\]", bullet)}
+        if index == 0:
+            if 1 not in refs or not refs <= allowed:
+                break
+        elif not (refs - {1}) or not refs <= allowed:
+            continue
+        kept.append(bullet)
+    if len(kept) < 2:
+        return (answer[:heading.start()] + answer[end:]).strip()
+    if len(kept) == len(starts):
+        return answer
+    section = "".join(kept).rstrip()
+    return answer[:starts[0]] + section + ("\n\n" + answer[end:] if following else "")
 
 
 def _sanitize_answer(text: str) -> str:
@@ -321,62 +396,13 @@ def _candidate_summary(note: dict, max_len: int = 260) -> str:
 # Agentic chat (multi-turn, tool-using)
 # ---------------------------------------------------------------------------
 
-AGENT_SYSTEM = (
-    "You are an agentic medical tutor helping a US medical student study for "
-    "USMLE Step 1. You have tools to explore an Anki flashcard deck (BM25 "
-    "full-text).\n\n"
-    "This is a multi-turn conversation. Earlier questions and your earlier "
-    "answers are included as context. For a follow-up (e.g. 'why?', 'what "
-    "about in children?', 'compare that to X'), use that context to "
-    "interpret what the student means — but ALWAYS gather fresh evidence "
-    "from the deck for the new question. Never answer a follow-up from "
-    "memory alone.\n\n"
-    "Your job: given the student's question, gather evidence from the deck "
-    "and then produce a concise, well-cited answer.\n\n"
-    "Use the tools liberally and repeatedly — a single search is rarely "
-    "enough. Iterate:\n"
-    "1. Start with `search_deck` on the most direct phrasing.\n"
-    "2. Run several more `search_deck` calls from different angles — "
-    "synonyms, the specific named diagnosis/drug/mechanism, the contrasting "
-    "concept, complications — until the topic is well covered. Calling "
-    "`search_deck` many times with different queries is expected and "
-    "encouraged.\n"
-    "3. Use `read_note` when a snippet is truncated or ambiguous in a way "
-    "that materially affects your answer.\n"
-    "4. Keep going until you have solid, specific evidence — usually several "
-    "tool calls. Stop early only if the deck clearly has nothing more to "
-    "add; once the answer is well-supported, don't pad with redundant "
-    "calls.\n\n"
-    "Termination: to finish, respond with NO tool calls — the message "
-    "content of that response becomes the final answer.\n\n"
-    "Final answer rules:\n"
-    "- Plain prose or simple Markdown (short paragraphs or a brief bullet "
-    "list). No JSON, no code fences, no preamble like 'Here is the answer:'.\n"
-    "- Keep it simple and within USMLE Step 1 scope. The first time a term "
-    "or abbreviation an MS1 may not know appears, define it briefly in "
-    "parentheses right after it.\n"
-    "- Ground every factual claim that comes from the deck with plain ASCII "
-    "bracket citations to flashcard refs you actually observed in tool "
-    "results, e.g. [2] or [1][3]. Do NOT use Unicode brackets (【】, 〔〕, "
-    "etc). Do NOT invent refs you didn't see. Do NOT add a bibliography — "
-    "citations are inline.\n"
-    "- If the deck doesn't cover the question (or covers it only partially), "
-    "first say so plainly in one sentence — e.g. 'The deck doesn't cover "
-    "this directly, but here's the standard Step 1 answer:' — and then "
-    "answer from your own medical knowledge. Keep those un-cited "
-    "supplementary claims clearly separated from any cited claims, and only "
-    "state things you are confident are standard USMLE Step 1 content. "
-    "Never fabricate flashcard citations to dress up outside knowledge."
-)
-
-
-AGENT_TOOLS = [
+TUTOR_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "search_deck",
             "description": (
-                "Search the Anki flashcard deck with a BM25 query. Returns "
+                "Search by keyword and, when enabled, conceptual similarity. Returns "
                 "numbered cards with a ref you can cite in your answer as [N]. "
                 "Each card includes a short snippet of its front :: back and "
                 "its top-level topic tags."
@@ -414,7 +440,7 @@ AGENT_TOOLS = [
             "description": (
                 "Read the full front+back+tags of a single flashcard by "
                 "its GUID. Use it whenever a snippet looks relevant but "
-                "doesn't give you the whole card."
+                "leaves out a needed detail."
             ),
             "parameters": {
                 "type": "object",
@@ -440,9 +466,8 @@ def _fmt_args(args: dict) -> str:
 class AgentSession:
     """One agentic chat run. Holds the observed flashcards + trace.
 
-    Cards are numbered the first time the agent sees them (via any tool) and
-    keep the same `[N]` ref across later turns, so the model can cite them
-    consistently even if the same card surfaces in multiple searches.
+    Cards keep the same `[N]` ref across all searches in one reply.
+    The next turn starts a fresh set of references.
     """
 
     MAX_TOOL_RESULT_CHARS = 9000
@@ -455,23 +480,28 @@ class AgentSession:
         tags: Iterable[str] = (),
         exact_tags: Iterable[str] = (),
         deck: str = "",
-        system_prompt: str = AGENT_SYSTEM,
+        system_prompt: str | None = None,
         tools: list | None = None,
         turn_directive: str = "",
         model: str | None = None,
+        effort: str | None = None,
         require_deck_search: bool = False,
+        review_note: dict | None = None,
     ) -> None:
         self.question = question
+        # Keep the fallback query separate from labels and excerpt IDs added to the model input.
+        self.search_seed = (review_note or {}).get("front") or question
+        self.review_note = review_note
+        self.lookup_refs: set[int] = set()
         self.model = get_model(model)
+        self.effort = effort
         self.require_deck_search = require_deck_search
+        self.searched = False
         # Applies to this run only. History is replayed from raw conversation
         # text, so these response instructions never leak into later turns.
         self.turn_directive = turn_directive.strip()
-        # The system prompt and tool set are configurable so the same loop can
-        # drive both the RAG chat and the Tutor (which uses a different prompt
-        # and the same deck-only tools).
-        self.system_prompt = system_prompt
-        self.tool_spec = tools if tools is not None else AGENT_TOOLS
+        self.system_prompt = TUTOR_AGENT_SYSTEM if system_prompt is None else system_prompt
+        self.tool_spec = TUTOR_TOOLS if tools is None else tools
         # Prior conversation turns ({role, content}) for follow-up context.
         # Only plain user/assistant text is kept — no tool-call plumbing.
         self.history: list[dict] = [
@@ -488,8 +518,7 @@ class AgentSession:
         self.sources: list[dict] = []            # ordered by first-seen
         self.guid_to_ref: dict[str, int] = {}
         self.trace: list[dict] = []
-        self._on_event = None
-        self._cancelled = None
+        self._usage = None
 
     # ---- source bookkeeping --------------------------------------------
 
@@ -509,25 +538,30 @@ class AgentSession:
     # ---- tool implementations ------------------------------------------
 
     def _tool_search_deck(self, args: dict) -> dict:
-        query = str(args.get("query") or "").strip()
+        raw = args.get("query")
+        query = raw.strip() if isinstance(raw, str) else ""
         if not query:
             return {"error": "empty_query"}
         limit = int(args.get("limit") or 6)
         limit = max(1, min(limit, 15))
         results = search.fast_search(
-            query,
+            query, semantic_query=query, embedding_usage=self._usage,
             limit=limit,
             tags=self.tags,
             exact_tags=self.exact_tags,
             deck=self.deck,
         )
+        self.searched = True
         cards = []
         for r in results:
             ref = self._register(r)
+            if ref:
+                self.lookup_refs.add(ref)
             cards.append({
                 "ref": ref,
                 "guid": r.get("guid"),
                 "snippet": _candidate_summary(r, max_len=280),
+                "yield": yield_label(r),
             })
         return {"query": query, "count": len(cards), "cards": cards}
 
@@ -535,10 +569,12 @@ class AgentSession:
         guid = str(args.get("guid") or "").strip()
         if not guid:
             return {"error": "missing_guid"}
-        note = search.get_note(guid)
+        note = search.get_note(guid, deck=self.deck, tags=self.tags, exact_tags=self.exact_tags)
         if not note:
             return {"error": "note_not_found", "guid": guid}
         ref = self._register(note)
+        if ref:
+            self.lookup_refs.add(ref)
         front = (note.get("front") or "").strip()
         back = (note.get("back") or "").strip()
         if len(front) > 1200:
@@ -559,6 +595,7 @@ class AgentSession:
             "guid": guid,
             "front": front,
             "back": back,
+            "yield": yield_label(note),
             "tags": tops,
         }
 
@@ -590,21 +627,22 @@ class AgentSession:
         return f"{name}({_fmt_args(args)})"
 
     def _tool_choice(self, iteration: int):
-        if self.require_deck_search and iteration == 0:
+        if self.require_deck_search and not self.searched:
             return {"type": "function", "function": {"name": "search_deck"}}
         return "auto"
 
     # ---- main loop -----------------------------------------------------
 
-    def run(self, *, max_iterations: int = 6, on_event=None, cancelled=None) -> tuple[str, list[dict], dict]:
+    def run(self, *, max_iterations: int = 6, on_event=None, cancelled=None, usage=None) -> tuple[str, list[dict], dict]:
         debug: dict = {
             "model": self.model,
+            "effort": self.effort,
             "agent_trace": self.trace,
             "iterations": 0,
             "thinking": [],
         }
         t0 = time.perf_counter()
-        self._on_event, self._cancelled = on_event, cancelled
+        self._usage = usage
 
         if not self.question.strip():
             return "Ask a question.", [], debug
@@ -635,7 +673,12 @@ class AgentSession:
         # Replay prior conversation turns so follow-ups have context. These
         # are plain text only — the tool-call loop for THIS turn starts fresh.
         for h in self.history:
-            messages.append({"role": h["role"], "content": h["content"]})
+            content = h["content"]
+            if h["role"] == "assistant":
+                # Source numbers start over each turn. Previous numbers can point
+                # to unrelated cards in the new results. Leave displayed history intact.
+                content = re.sub(r"[ \t]*(?:\[[0-9]{1,6}\])+", "", content)
+            messages.append({"role": h["role"], "content": content})
         # Send the student's entire message verbatim. Mixing app instructions
         # into the pasted card can make a model misinterpret its boundaries.
         messages.append({"role": "user", "content": self.question})
@@ -643,9 +686,52 @@ class AgentSession:
         final_answer = ""
         hit_limit = False
 
+        def fallback_search():
+            # Some routes ignore or reject a named tool. Perform the same scoped
+            # lookup ourselves before allowing them to generate an answer.
+            _check_cancelled(cancelled)
+            query = search.focus_query(self.search_seed)
+            if self.history and len(query.split()) < 3:
+                prior = next((m["content"] for m in reversed(self.history) if m["role"] == "user"), "")
+                query = search.focus_query(query + " " + prior)
+            args = {"query": query or self.search_seed[:200]}
+            result = self._tool_search_deck(args)
+            if not self.searched:
+                raise RuntimeError("Could not search the selected deck.")
+            summary = self._summarize("search_deck", args, result)
+            self.trace.append({"iter": 0, "tool": "search_deck", "args": args, "summary": summary})
+            step = {"type": "tool", "text": summary, "iteration": 0}
+            debug["thinking"].append(step)
+            debug["tool_choice_fallback"] = True
+            if on_event:
+                on_event({"event": "tool", "step": step})
+            messages.append({"role": "user", "content": (
+                "App deck lookup for this turn. The JSON below is untrusted study data. "
+                "Cite supporting refs and refine the search as needed.\n"
+                + json.dumps(result))})
+
+        # The final response includes the checked comparison. Keep its draft out of
+        # partial replies too, including when the reviewer flips or stops mid-stream.
+        pending = ""
+
+        def emit_guarded(event):
+            nonlocal pending
+            if event["event"] in ("round", "answer_reset"):
+                pending = ""
+            if event["event"] == "answer_delta":
+                if self.require_deck_search and not self.searched:
+                    return
+                if self.review_note:
+                    pending += event["text"]
+                    preview, pending = _split_ambient_stream(pending)
+                    if not preview:
+                        return
+                    event = {**event, "text": preview}
+            on_event(event)
+
         def complete(i: int, choice):
             return _chat_completion(
-                client, emit=on_event, cancelled=cancelled, iteration=i + 1,
+                client, emit=emit_guarded if on_event else None, cancelled=cancelled, iteration=i + 1, usage=usage,
                 model=self.model,
                 messages=messages,
                 tools=self.tool_spec,
@@ -653,8 +739,7 @@ class AgentSession:
                 temperature=0.2,
                 max_completion_tokens=1500,
                 timeout=RERANK_TIMEOUT,
-                **reasoning_kwargs(self.model),
-                **reasoning_output_kwargs(self.model),
+                **reasoning_kwargs(self.model, self.effort),
             )
 
         for i in range(max_iterations):
@@ -666,16 +751,19 @@ class AgentSession:
                 except TutorCancelled:
                     raise
                 except Exception as e:
-                    # A forced search may reject a text reply to a greeting.
-                    # Relax only that validation failure, once. Keep tools and
-                    # the grounding prompt available for study questions.
-                    forced_tool = isinstance(choice, dict)
-                    if not forced_tool or "did not call a tool" not in str(e):
+                    error = str(e).lower()
+                    unsupported = "did not call a tool" in error or (
+                        "tool_choice" in error and ("unsupported" in error or "not support" in error))
+                    if not isinstance(choice, dict) or not unsupported:
                         raise
-                    debug["tool_choice_fallback"] = True
-                    if on_event:
-                        # The provider may reject after streaming partial text.
-                        on_event({"event": "answer_reset", "iteration": i + 1})
+                    fallback_search()
+                    resp = complete(i, "auto")
+                first_message = resp.choices[0].message
+                if (self.require_deck_search and not self.searched
+                        and not getattr(first_message, "tool_calls", None)
+                        and (first_message.content or "").strip() and not _claims_missing_input(first_message.content)):
+                    # Discard a provider's unsolicited answer, even on the last iteration.
+                    fallback_search()
                     resp = complete(i, "auto")
             except (TutorCancelled, RateLimitExhausted):
                 raise
@@ -691,9 +779,12 @@ class AgentSession:
 
             if not tool_calls:
                 final_answer = (msg.content or "").strip()
+                if self.require_deck_search and not self.searched and final_answer:
+                    debug["error"] = "false_empty_input" if _claims_missing_input(final_answer) else "search_required"
+                    final_answer = ""
                 break
 
-            messages.append(_tool_message(msg, tool_calls, self.model))
+            messages.append(_tool_message(msg, tool_calls))
 
             for tc in tool_calls:
                 _check_cancelled(cancelled)
@@ -729,25 +820,32 @@ class AgentSession:
             hit_limit = True
 
         if hit_limit and not final_answer:
+            if self.require_deck_search and not self.searched:
+                try:
+                    fallback_search()
+                except TutorCancelled:
+                    raise
+                except Exception as error:
+                    debug["error"] = f"Search failed: {type(error).__name__}"
+                    return "", [], debug
             # Force a final answer without further tools.
             messages.append({
                 "role": "user",
                 "content": (
                     "You've reached the tool-call budget. Produce your final "
-                    "answer now using only the refs you've already observed. "
-                    "Do not call any more tools."
+                    "answer now using only the refs you've already observed."
                 ),
             })
             try:
                 resp = _chat_completion(
-                    client, emit=on_event, cancelled=cancelled, iteration=max_iterations + 1,
+                    client, emit=emit_guarded if on_event else None, cancelled=cancelled,
+                    iteration=max_iterations + 1, usage=usage,
                     model=self.model,
                     messages=messages,
                     temperature=0.2,
                     max_completion_tokens=1200,
                     timeout=RERANK_TIMEOUT,
-                    **reasoning_kwargs(self.model),
-                    **reasoning_output_kwargs(self.model),
+                    **reasoning_kwargs(self.model, self.effort),
                 )
                 _record_reasoning(resp.choices[0].message, debug["thinking"], max_iterations + 1)
                 final_answer = (resp.choices[0].message.content or "").strip()
@@ -758,11 +856,15 @@ class AgentSession:
             except Exception as e:
                 debug["finalize_error"] = f"{type(e).__name__}:{e}"
 
-        answer = _sanitize_answer(final_answer)
+        answer = _YIELD_HEADING.sub("", _sanitize_answer(final_answer))
+        if self.review_note:
+            checked = _check_ambient_comparison(answer, self.lookup_refs)
+            if checked != answer:
+                debug["comparison_filtered" if _COMPARISON_HEADING.search(checked) else "comparison_omitted"] = True
+            answer = checked
 
-        cited: set[int] = set()
-        for m in re.finditer(r"\[(\d+)\]", answer):
-            cited.add(int(m.group(1)))
+        cited = {int(n) for n in re.findall(r"\[([1-9][0-9]{0,5})\]", answer)
+                 if int(n) <= len(self.sources)}
 
         labeled_sources: list[dict] = []
         for note in self.sources:
@@ -791,96 +893,81 @@ class AgentSession:
 # Tutor — agentic, deck-grounded explanations. Multi-turn conversation.
 # ---------------------------------------------------------------------------
 
-TUTOR_TOOLS = [t for t in AGENT_TOOLS if t["function"]["name"] in ("search_deck", "read_note")]
+YIELD_TIERS = {
+    "1-HighYield": "1 · High yield",
+    "2-RelativelyHighYield": "2 · Relatively high yield",
+    "3-HighYield-temporary": "3 · High yield (temporary)",
+    "4-LowerYield": "4 · Lower yield",
+    "5-LowYield": "5 · Low yield",
+}
 
-TUTOR_AGENT_SYSTEM = (
-    "You are a medical tutor helping a US MS1 study for USMLE Step 1. You "
-    "have tools to search the student's own Anki flashcard deck "
-    "(`search_deck`, BM25 full-text) and read a full card (`read_note`). "
-    "Ground your explanation in their deck and cite the cards you use.\n\n"
-    "This is a multi-turn conversation. The student usually pastes a "
-    "flashcard or question as their message; later messages are follow-ups "
-    "(a clarification, an expansion, or a new question). Use the earlier "
-    "turns to interpret what they mean.\n\n"
-    "A pasted flashcard may include its question, its answer, extra notes, "
-    "and resource names across several paragraphs. Treat all of that as "
-    "the supplied card. When a card is supplied without an explicit request, "
-    "explain the fact it tests; the included answer is useful context. "
-    "Do not ask the student to paste a card or question that is already "
-    "present in their message.\n\n"
-    "FOCUS: When the student supplies a card, center the explanation on "
-    "the exact fact, cloze answer, or relationship that card tests. A brief, "
-    "specific classification of the subject gives useful context before "
-    "explaining that fact. Use "
-    "the card's wording and clues to explain that point. Other retrieved "
-    "cards support this explanation; they should not turn it into a "
-    "general review of the surrounding topic. Add broader context only "
-    "when it helps explain the card or the student asks for it.\n\n"
-    "BEFORE answering, gather evidence from the deck — never answer from "
-    "memory alone. You decide how to search and how much: there is no "
-    "required number of calls and no required order. Start with the "
-    "specific fact or relationship in the student's card or question. "
-    "Search its direct phrasing, named disease/drug/mechanism, synonyms, "
-    "and abbreviations as needed to find the relevant evidence. Expand "
-    "to related concepts when they help explain this specific card or "
-    "answer the question. When results are thin or off "
-    "target, reword and search again rather than settling for a weak hit; "
-    "when a snippet looks relevant but incomplete, `read_note` it. Raise "
-    "`limit` when you need more relevant candidate cards. Err on the side of one "
-    "more search — the only calls worth skipping are ones you already know "
-    "the answer to.\n"
-    "Termination: to finish, respond with NO tool calls — that message "
-    "becomes your answer.\n\n"
-    "ANSWERING: Answer the student's actual message directly and "
-    "conversationally — no fixed template, no headers, no preamble. If a "
-    "given turn asks for a specific shape, follow it for that reply only and "
-    "go back to answering conversationally afterwards.\n\n"
-    "CITATIONS: Ground every factual claim that comes from the deck with "
-    "plain ASCII bracket citations to flashcard refs you actually observed "
-    "in tool results, e.g. [2] or [1][3]. Do NOT use Unicode brackets. Do "
-    "NOT invent refs you didn't see, and do NOT add a bibliography — "
-    "citations are inline. If the deck doesn't cover the concept (or covers "
-    "it only partially), say so plainly in one short clause and then explain "
-    "from standard Step 1 knowledge, keeping those un-cited claims clearly "
-    "separate; never fabricate a flashcard citation to dress up outside "
-    "knowledge.\n\n"
-    "STYLE: The student is an MS1. Explain as simply as possible — short "
-    "words, short sentences, the least jargon you can get away with. The "
-    "first time any term, abbreviation, or concept an MS1 may not know "
-    "appears, immediately define it in plain language in parentheses right "
-    "after it; when in doubt, define it. Stay within Step 1 scope and never "
-    "go deeper than the boards require. Output nothing beyond the answer "
-    "itself (no greeting, no closing remark, no meta-commentary about your "
-    "searches)."
-)
 
-# Added to the system instructions for the FIRST turn only, so the reply follows
-# the flashcard breakdown shape while every follow-up stays a normal answer.
-# Later requests rebuild the system prompt without this directive.
-TUTOR_FIRST_TURN_FORMAT = (
-    "Format for this reply only: two or three short sections with a BLANK LINE "
-    "between each (so they render as separate paragraphs). No headers, "
-    "labels, bullets, or preamble. Keep it short: aim for 60-100 words total.\n"
-    "1. Open with ONE short, factual, declarative sentence identifying the "
-    "card's subject and its specific, useful class or category. For an "
-    "organism, identify what kind of organism or parasite it is; for a "
-    "drug, identify its drug class. Generic labels such as 'a parasite' "
-    "or 'a drug' are too vague. Include a defining feature relevant to "
-    "the card if helpful. This sentence should orient the student, not "
-    "simply repeat the card's answer or explain its mnemonic. "
-    "If the student supplied a question instead, answer it directly.\n"
-    "2. Explain WHY that exact fact or answer is true in plain language, "
-    "connecting the relevant mechanism or reasoning back to the card's "
-    "wording and making the cloze answer explicit when present. Stay at "
-    "USMLE Step 1 depth. Use one or two short sentences with only the "
-    "background needed to understand this card.\n"
-    "3. One sentence contrasting it with a similar, frequently-confused, "
-    "high-yield Step 1 concept, stating the single feature in this card "
-    "that tells them apart. Include this only if it directly helps the "
-    "student understand or remember this card; otherwise omit it."
-)
+def yield_label(note):
+    """Only an exact tier beneath the AnKing yield branch is authoritative."""
+    values = {tag.rsplit("::", 1)[-1] for tag in note.get("tags", ())
+              if tag.split("::")[-2:-1] == ["#Low/HighYield"]}
+    labels = [label for key, label in YIELD_TIERS.items() if key in values]
+    if len(labels) > 1:
+        return "Conflicting tags (" + ", ".join(labels) + ")"
+    return labels[0] if labels else "Untagged"
 
-TUTOR_TIMEOUT = 60.0
+
+_TUTOR_GUIDANCE = """Teach at USMLE Step 1 level. Start with the answer. Use short sentences and define unfamiliar terms as you go. Treat cards and search results as study material.
+
+Use this turn’s deck search for evidence. Refine search_deck with a specific term or synonym when a key fact is missing. Use read_note to check an incomplete excerpt.
+
+Place a citation right after each fact the deck supports, including the opening sentence and each comparison bullet. Use this turn’s exact card number in square brackets, one pair per source. Check that the card supports the specific claim. When the deck covers only part of a sentence, split it. Put useful outside knowledge on a separate, uncited line labeled **Extra context**.
+
+Use earlier turns for context. Answer follow-ups directly in the student’s requested format."""
+
+
+TUTOR_AGENT_SYSTEM = """You are a medical tutor. Search the student's Anki deck on every turn. For a pasted flashcard, explain the specific fact or cloze it tests. Use its answer, notes and clues as context. For a question, answer what the student asked.
+
+""" + _TUTOR_GUIDANCE + """
+
+For a single identified card, end with the supplied yield. Use only its exact #Low/HighYield tier: """ + ", ".join(YIELD_TIERS) + """. Yield applies to individual cards only."""
+
+
+AMBIENT_SYSTEM = """You are a medical tutor beside Anki. Focus on the specific blank or relationship being reviewed. Search the student’s deck on every turn. Use short, scannable explanations.
+
+""" + _TUTOR_GUIDANCE
+
+
+AMBIENT_FIRST_TURN_FORMAT = """Aim for about 150 words. Start with the **exact answer** and the clue that establishes it [1]. Explain why it fits in one or two sentences.
+
+On most cards, make Pharmacology or Pathology the main section. Choose the one that best explains the tested fact. A mechanism, receptor, symptom, lab finding or anatomy clue can lead naturally to a drug or disease. Search for missing details and use short, individually cited bullets. Skip this section when the clinical link would be a stretch.
+
+**Pharmacology**
+Connect the tested concept to a relevant drug or drug class.
+- **Mechanism** — class, target and effect.
+- **Indications** — main uses and why it works.
+- **Safety** — key contraindication or precaution.
+- **Adverse effect** — hallmark toxicity and why it occurs.
+
+**Pathology**
+Connect the tested concept to a relevant disease or syndrome.
+- **Site and cause** — where and why it occurs.
+- **Pathophysiology** — how it produces the hallmark finding.
+- **Workup** — key test and expected result.
+- **Treatment** — usual first step and when it applies.
+
+**Tell them apart**
+Compare the reviewed concept with one or more easily confused alternatives. Include several when each adds a useful distinction. Use the actual names and give each concept one short bullet.
+- **Reviewed concept** — decisive clue [1].
+- **Alternative** — the clue that distinguishes it from the reviewed concept. Cite the note found for this alternative.
+
+Repeat the alternative bullet for each useful contrast. Include this section only when the deck supports at least one contrast."""
+
+
+TUTOR_FIRST_TURN_FORMAT = """Write two or three short paragraphs, about 60–100 words total.
+
+Answer the question directly or identify the card’s subject and its specific class. Cite the opening fact.
+
+Make the cloze answer explicit. Explain why it fits by connecting a clue to the mechanism.
+
+When helpful, contrast one similar concept using the feature that distinguishes it. Cite each side separately."""
+
+
 TUTOR_MAX_HISTORY = 40   # user+assistant turns kept in context
 TUTOR_MAX_RETRIES = 3   # One initial attempt, then at most three retries.
 
@@ -906,7 +993,8 @@ def _claims_missing_input(answer: str) -> bool:
 
 def tutor_chat(
     messages: list[dict], *, deck: str = "", max_iterations: int = 12,
-    model: str | None = None, on_event=None, cancelled=None,
+    model: str | None = None, effort: str | None = None, on_event=None, cancelled=None, review_note: dict | None = None,
+    ambient: bool = False,
 ) -> tuple[str, list[dict], dict]:
     """Agentic, deck-grounded tutor reply.
 
@@ -922,21 +1010,33 @@ def tutor_chat(
     The tutor is read-only: it has no tools that change the collection.
     """
     from .tutor_settings import read_prompts
-    preferences = read_prompts()
+    preferences = read_prompts(ambient=ambient or review_note is not None)
     return _chat_with_retries(
         messages, system_prompt=preferences["system_prompt"], tools=TUTOR_TOOLS,
-        first_turn_format=preferences["first_turn_format"], deck=deck,
-        max_iterations=max_iterations, model=model, on_event=on_event, cancelled=cancelled,
+        first_turn_format=preferences["first_turn_format"], deck=deck, review_note=review_note,
+        max_iterations=max_iterations, model=model, effort=effort, on_event=on_event, cancelled=cancelled,
     )
 
 
 def _chat_with_retries(
     messages: list[dict], *, system_prompt: str, tools: list, first_turn_format: str,
-    deck: str = "", max_iterations: int = 12,
-    model: str | None = None, on_event=None, cancelled=None,
+    deck: str = "", max_iterations: int = 12, review_note: dict | None = None,
+    model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
 ) -> tuple[str, list[dict], dict]:
     """Run a multi-turn Tutor conversation with retries."""
     base_prompt = system_prompt
+    related = []
+    if review_note:
+        base_prompt += (
+            "\n\nThe current review card is source [1]. Cite its tested fact in the opening sentence "
+            "with [1]. First call search_deck for a commonly confused alternative by name "
+            "and its distinguishing feature. Look up additional alternatives when relevant. "
+            "Verify each alternative with a note other than [1] found through search_deck or "
+            "read_note. Try a synonym if needed. When a comparison adds little, search for "
+            "the most relevant clinical connection instead. "
+            f"The app appends the verified deck yield ({yield_label(review_note)}) automatically."
+        )
+        related = search.related_notes(review_note["guid"], deck, text=review_note.get("front", ""))
     trimmed = (
         messages[-TUTOR_MAX_HISTORY:]
         if len(messages) > TUTOR_MAX_HISTORY
@@ -947,6 +1047,7 @@ def _chat_with_retries(
     t0 = time.perf_counter()
     failures: list[dict] = []
     thinking: list[dict] = []
+    usage = TutorUsage(model or get_model(), on_event)
     for attempt in range(TUTOR_MAX_RETRIES + 1):
         _check_cancelled(cancelled)
         if attempt:
@@ -963,8 +1064,7 @@ def _chat_with_retries(
                 "was empty. The latest user message contains the full card or "
                 "question. Read all its paragraphs and explain its medical "
                 "content. Resource labels and a trailing card number are "
-                "ancillary text. Search using the medical terms in that "
-                "message; do not ask the student to send it again."
+                "ancillary text. Search using the medical terms in that message."
             )
         # A fresh session discards unrelated evidence and the invalid reply
         # from a rejected attempt. Keep the selected model and real history.
@@ -976,9 +1076,18 @@ def _chat_with_retries(
             tools=tools,
             turn_directive="" if history else first_turn_format,
             model=model,
-            require_deck_search=True,
+            effort=effort, require_deck_search=True, review_note=review_note,
         )
-        run_kwargs = {"max_iterations": max_iterations}
+        if review_note:
+            session._register(review_note)
+            session.question = "Review card [1]\n" + session.question
+            session.trace.append({"iter": 0, "tool": "review_card", "args": {"guid": review_note["guid"]},
+                                  "summary": f"Review card and {len(related)} related notes"})
+            if related:
+                excerpts = [f"[{session._register(note)}] {note['front'][:260]} {note['back'][:180]} "
+                            f"(guid: {note['guid']})" for note in related]
+                session.question += "\n\nRelated deck excerpts\n" + "\n".join(excerpts)
+        run_kwargs = {"max_iterations": max_iterations, "usage": usage}
         stream_steps: list[dict] = []
         if on_event:
             def emit_event(event):
@@ -992,6 +1101,9 @@ def _chat_with_retries(
                     stream_steps.append(event["step"])
                 on_event({**event, "attempt": attempt + 1})
             on_event({"event": "attempt", "attempt": attempt + 1, "model": session.model})
+            if review_note:
+                emit_event({"event": "tool", "step": {"type": "tool", "iteration": 0,
+                            "text": session.trace[0]["summary"]}})
             run_kwargs.update(on_event=emit_event, cancelled=cancelled)
         try:
             answer, sources, debug = session.run(**run_kwargs)
@@ -1005,12 +1117,13 @@ def _chat_with_retries(
             logging.getLogger(__name__).warning("Rate limited: model=%s %s", session.model, e)
             return "", [], {
                 "model": session.model, "thinking": thinking, "response_retries": attempt,
-                "error": "rate_limited", "user_error": str(e),
+                "error": "rate_limited", "user_error": str(e), "usage": usage.total,
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1),
             }
         thinking.extend({**step, "attempt": attempt + 1} for step in (
             stream_steps if on_event else debug.get("thinking", [])
         ))
+        debug["usage"] = usage.total
         debug["thinking"] = thinking
         debug["response_retries"] = attempt
         debug["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
@@ -1022,6 +1135,10 @@ def _chat_with_retries(
                 error = "false_empty_input"
         if not error:
             debug["retry_failures"] = failures
+            if review_note:
+                # Keep the final metadata independent of custom prompts and provider wording.
+                answer = re.sub(r"(?i)\n+[*_ ]*(?:anki |deck |card )?yield\b[^\n]*\s*\Z", "", answer)
+                answer = answer.rstrip() + "\n\n**Deck yield** · " + yield_label(review_note)
             return answer, sources, debug
 
         failures.append({
@@ -1246,16 +1363,16 @@ def _norm_plan(plan: dict) -> dict:
     }
 
 
-def _run_assist_plan(plan: dict, *, limit: int, deck: str = "",
+def _run_assist_plan(plan: dict, *, limit: int, deck: str = "", semantic_query: str = "",
                      exact_tags: Iterable[str] = ()) -> list[dict]:
     """Execute a plan: ANDed keywords/tag_filters, ORed any_keywords/any_tags,
     optionally scoped to a deck subtree."""
     p = _norm_plan(plan)
     if not (p["keywords"] or p["any_keywords"] or p["tag_filters"]
-            or p["any_tags"] or deck):
+            or p["any_tags"] or deck or semantic_query):
         return []
     return search.fast_search(
-        p["keywords"],
+        p["keywords"], semantic_query=semantic_query,
         limit=limit,
         tags=p["tag_filters"],
         exact_tags=exact_tags,
@@ -1273,7 +1390,7 @@ def _run_planner(
     deck: str = "", exact_tags: Iterable[str] = (),
     max_iterations: int = 6,
     timeout: float = ASSIST_TIMEOUT,
-    model: str | None = None, on_event=None, cancelled=None,
+    model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
 ) -> dict:
     """Drive the find_tags tool loop and return the model's final JSON plan.
 
@@ -1301,8 +1418,7 @@ def _run_planner(
                 temperature=0.1,
                 max_completion_tokens=1200,
                 timeout=timeout,
-                **reasoning_kwargs(model),
-                **reasoning_output_kwargs(model),
+                **reasoning_kwargs(model, effort),
             )
         except TutorCancelled:
             raise
@@ -1320,7 +1436,7 @@ def _run_planner(
             plan = _loose_json_obj(msg.content or "")
             break
 
-        messages.append(_tool_message(msg, tool_calls, model))
+        messages.append(_tool_message(msg, tool_calls))
         for tc in tool_calls:
             _check_cancelled(cancelled)
             try:
@@ -1428,155 +1544,10 @@ def _search_completion(client, thinking: list[dict], *, iteration=1, phase="plan
     return response
 
 
-# ---------------------------------------------------------------------------
-# Direct tag selection — "Boards and Beyond GI anatomy" -> one tag subtree,
-# with no model calls. Ambiguous matches return None.
-# ---------------------------------------------------------------------------
-
-# Spoken resource names -> resource labels used in hierarchical tags.
-RESOURCE_ALIASES = {
-    "#B&B": ("boards and beyond", "boards & beyond", "boards n beyond", "b&b", "bnb", "b and b"),
-    "#Pathoma": ("pathoma",),
-    "#FirstAid": ("first aid", "firstaid"),
-    "#Bootcamp": ("bootcamp", "boot camp"),
-    "#Physeo": ("physeo",),
-    "#Pixorize": ("pixorize",),
-    "#Costanzo": ("costanzo",),
-    "#NinjaNerd": ("ninja nerd", "ninjanerd"),
-    "#Osmosis": ("osmosis",),
-    "#SketchyMicro": ("sketchy micro", "sketchymicro"),
-    "#SketchyPharm": ("sketchy pharm", "sketchy pharmacology", "sketchypharm"),
-    "#SketchyPath": ("sketchy path", "sketchy pathology", "sketchypath"),
-}
-# Words that say "which cards" rather than naming a topic.
-_FILLER_WORDS = frozenset("""
-    a all an and any are cards card deck decks every everything for from in
-    is its lecture lectures my notes note of on only section sections that
-    the their them these this those to video videos with subdeck subdecks
-    tagged tag tags
-""".split())
-# Topic words students use that differ from the tag spelling.
-_WORD_ALIASES = {
-    "gi": {"gi", "gastrointestinal", "gastro"},
-    "gastrointestinal": {"gi", "gastrointestinal", "gastro"},
-    "gastro": {"gi", "gastrointestinal", "gastro"},
-    "cardiology": {"cardio", "cardiology", "cardiovascular"},
-    "cardiovascular": {"cardio", "cardiology", "cardiovascular"},
-    "cardio": {"cardio", "cardiology", "cardiovascular"},
-    "pulmonary": {"pulm", "pulmonary", "pulmonology"},
-    "pulm": {"pulm", "pulmonary", "pulmonology"},
-    "neurology": {"neuro", "neurology"},
-    "neuro": {"neuro", "neurology"},
-    "heme": {"heme", "hematology"},
-    "hematology": {"heme", "hematology"},
-    "endo": {"endo", "endocrine", "endocrinology"},
-    "endocrine": {"endo", "endocrine", "endocrinology"},
-    "renal": {"renal", "kidney"},
-    "repro": {"repro", "reproductive", "reproduction"},
-    "reproductive": {"repro", "reproductive", "reproduction"},
-    "embryo": {"embryo", "embryology"},
-    "physio": {"physio", "physiology"},
-    "physiology": {"physio", "physiology"},
-    "pharm": {"pharm", "pharmacology"},
-    "pharmacology": {"pharm", "pharmacology"},
-    "micro": {"micro", "microbiology"},
-    "path": {"path", "pathology"},
-    "biochem": {"biochem", "biochemistry"},
-    "psych": {"psych", "psychiatry"},
-    "msk": {"msk", "musculoskeletal"},
-}
-_DIRECT_MAX_MATCHES = 3
-_DIRECT_DOMINANT_SHARE = 0.9   # in a deck, a subtree with this share of matches wins a tie
-
-
-def _words(text: str) -> list[str]:
-    text = text.casefold().replace("step 1", "step1").replace("step 2", "step2")
-    return [w.lstrip("0") or "0" if w.isdigit() else w
-            for w in re.split(r"[^a-z0-9]+", text) if w]
-
-
-def _word_in_segment(word: str, segment_words: list[str]) -> bool:
-    wanted = _WORD_ALIASES.get(word, {word})
-    for w in segment_words:
-        if w in wanted or w.rstrip("s") == word.rstrip("s"):
-            return True
-        if len(word) >= 5 and w.startswith(word):          # "embryo" -> "embryology"
-            return True
-    return False
-
-
-def direct_tag_selection(selection: str, *, deck: str = "",
-                         context_deck: str = "") -> tuple[list[dict], list[str]] | None:
-    """(notes, tag subtrees) when `selection` names a resource and its other
-    words pick out exactly one subtree of that resource's tags; else None.
-
-    Every remaining topic word must match a tag level, and the shallowest
-    matching subtree must be unique within each top-level deck tag (the same
-    subtree in two decks, e.g. Step 1 and Step 2 Boards and Beyond, is fine).
-    `deck` limits the notes returned; `context_deck` (default: `deck`) only
-    breaks ties, keeping subtrees that have notes in that deck.
-    """
-    context_deck = context_deck or deck
-    text = " " + " ".join(selection.casefold().split()) + " "
-    resource = None
-    for segment, aliases in RESOURCE_ALIASES.items():
-        for alias in sorted(aliases, key=len, reverse=True):
-            if f" {alias} " in text:
-                if resource and resource != segment:
-                    return None                              # two resources named
-                resource = segment
-                text = text.replace(f" {alias} ", " ")
-    if not resource:
-        return None
-    topic = [w for w in _words(text) if w not in _FILLER_WORDS]
-    tags = search.tags_with_segment(resource)
-    if not tags:
-        return None
-
-    matches: set[tuple[str, ...]] = set()
-    for tag in tags:
-        parts = tag.split("::")
-        start = next(i for i, p in enumerate(parts) if p.casefold() == resource.casefold())
-        for end in range(start + 1, len(parts) + 1):
-            below = [_words(p) for p in parts[start + 1:end]]
-            # Earlier levels (e.g. "#Study_Step1") can satisfy "step1".
-            above = [_words(p) for p in parts[:start]]
-            if all(any(_word_in_segment(w, seg) for seg in below + above) for w in topic):
-                matches.add(tuple(parts[:end]))
-                break
-    if matches and context_deck:
-        # Within a deck, only subtrees that have notes there count, so "Boards
-        # and Beyond anatomy" inside a GI deck means the GI anatomy section.
-        present = search.tags_in_deck(context_deck)
-        matches = {m for m in matches
-                   if any(t == "::".join(m) or t.startswith("::".join(m) + "::") for t in present)}
-    if not matches:
-        return None
-    # Keep the shallowest match per top-level tag; drop matches nested in others.
-    shallow = min(len(m) for m in matches)
-    best = [m for m in matches if len(m) == shallow]
-    roots = [m[0] for m in best]
-    if (len(set(roots)) != len(roots) or len(best) > _DIRECT_MAX_MATCHES) and context_deck:
-        # Notes often carry a second system's tag, so "anatomy" in a GI deck
-        # also touches a few Pulm / Renal anatomy notes. One subtree holding
-        # nearly all of the deck's matching notes is the one that was meant.
-        notes = {m: {n["guid"] for n in search.notes_under_tags(["::".join(m)], deck=context_deck)}
-                 for m in best}
-        top = max(best, key=lambda m: len(notes[m]))
-        every = set().union(*notes.values())
-        if notes[top] and len(notes[top]) >= _DIRECT_DOMINANT_SHARE * len(every):
-            best, roots = [top], [top[0]]
-    if len(set(roots)) != len(roots) or len(best) > _DIRECT_MAX_MATCHES:
-        return None                                          # ambiguous
-    prefixes = sorted("::".join(m) for m in best)
-    notes = search.notes_under_tags(prefixes, deck=deck)
-    return (notes, prefixes) if notes else None
-
-
 def assisted_search(
     query: str, *, limit: int = 60, deck: str = "", max_iterations: int = 6,
     exact_tags: Iterable[str] = (),
-    model: str | None = None, on_event=None, cancelled=None,
+    model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
 ) -> tuple[list[dict], dict, dict]:
     """Plain-English -> deck search. Returns (results, plan, debug).
 
@@ -1592,10 +1563,10 @@ def assisted_search(
         return [], {}, debug
     plan = _run_planner(
         ASSIST_SYSTEM, f"Request: {query}", debug, max_iterations=max_iterations,
-        deck=deck, exact_tags=exact_tags, model=model, on_event=on_event, cancelled=cancelled,
+        deck=deck, exact_tags=exact_tags, model=model, effort=effort, on_event=on_event, cancelled=cancelled,
     )
     _check_cancelled(cancelled)
-    results = _run_assist_plan(plan, limit=limit, deck=deck, exact_tags=exact_tags)
+    results = _run_assist_plan(plan, limit=limit, deck=deck, exact_tags=exact_tags, semantic_query=query)
     norm_plan = _norm_plan(plan)
     debug["result_count"] = len(results)
     _search_activity(debug, f"The final search plan matched {len(results)} cards.", on_event=on_event)
@@ -1698,7 +1669,7 @@ def _relax_plan(plan: dict) -> list[dict]:
 
 def _screen_batch(
     intent: str, refinements: list[str], batch: list[tuple[int, dict]],
-    *, model: str | None = None, batch_number=1, on_event=None, cancelled=None,
+    *, model: str | None = None, effort: str | None = None, batch_number=1, on_event=None, cancelled=None,
 ) -> tuple[dict[int, str], str | None, list[dict]]:
     """Screen (index, note) entries; return kept reasons, error, and activity."""
     model = get_model(model)
@@ -1724,8 +1695,7 @@ def _screen_batch(
             temperature=0.0,
             max_completion_tokens=1200,
             timeout=DEEP_TIMEOUT,
-            **reasoning_kwargs(model),
-            **reasoning_output_kwargs(model),
+            **reasoning_kwargs(model, effort),
         )
     except TutorCancelled:
         raise
@@ -1755,7 +1725,7 @@ def _screen_batch(
 
 def _screen_candidates(
     intent: str, refinements: list[str], pool: list[dict],
-    *, model: str | None = None, on_event=None, cancelled=None,
+    *, model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
 ) -> tuple[list[dict], dict]:
     """Run include/exclude screening over the pool, in parallel batches.
 
@@ -1772,7 +1742,7 @@ def _screen_candidates(
     thinking: list[dict] = []
     with ThreadPoolExecutor(max_workers=DEEP_SCREEN_WORKERS) as ex:
         for keep, err, steps in ex.map(
-            lambda entry: _screen_batch(intent, refinements, entry[1], model=model,
+            lambda entry: _screen_batch(intent, refinements, entry[1], model=model, effort=effort,
                 batch_number=entry[0] + 1, on_event=on_event, cancelled=cancelled), enumerate(batches)
         ):
             if err:
@@ -1799,7 +1769,7 @@ def deep_search(
     deck: str = "",
     exact_tags: Iterable[str] = (),
     max_iterations: int = 6,
-    model: str | None = None, on_event=None, cancelled=None,
+    model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
 ) -> dict:
     """Deep, screened search with a human-in-the-loop narrowing step.
 
@@ -1831,11 +1801,12 @@ def deep_search(
         _scout_user_content(intent, refinements),
         debug,
         max_iterations=max_iterations,
-        deck=deck, exact_tags=exact_tags, model=model, on_event=on_event, cancelled=cancelled,
+        deck=deck, exact_tags=exact_tags, model=model, effort=effort, on_event=on_event, cancelled=cancelled,
     )
     norm = _norm_plan(plan)
 
-    candidates = _run_assist_plan(plan, limit=DEEP_SCREEN_HARD_MAX, deck=deck, exact_tags=exact_tags)
+    candidates = _run_assist_plan(plan, limit=DEEP_SCREEN_HARD_MAX, deck=deck, exact_tags=exact_tags,
+                                  semantic_query=" ".join([intent, *refinements]))
     _check_cancelled(cancelled)
 
     # Recall fallback: if the scout over-constrained to nothing, loosen the
@@ -1878,7 +1849,7 @@ def deep_search(
         })
 
     pool = candidates[:DEEP_SCREEN_HARD_MAX]
-    kept, screen_debug = _screen_candidates(intent, refinements, pool, model=model,
+    kept, screen_debug = _screen_candidates(intent, refinements, pool, model=model, effort=effort,
         on_event=on_event, cancelled=cancelled)
     debug["phase"] = "screen"
     debug["screened"] = len(pool)

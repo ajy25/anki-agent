@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
-from ankiagent.mcp_server import add_source_options, edit_runtime, edits_requested, native_runtime, resolve_source
+from ankiagent.mcp_server import (
+    add_source_options, configure, edit_runtime, edits_requested, native_runtime, resolve_source, scoped_cache,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,21 +30,38 @@ def parse_args():
     client.add_argument("--codex", action="store_true", help="Register with the Codex CLI after verification.")
     parser.add_argument("--replace-codex", action="store_true",
                         help="Replace an existing local ankiagent registration after verification.")
+    setup = parser.add_mutually_exclusive_group()
+    setup.add_argument("--index", choices=("preview", "local", "openrouter", "skip"),
+                       help="Optional semantic search. Preview offline, download MiniLM and index locally, "
+                            "send note text to OpenRouter for paid indexing, or skip (default).")
+    setup.add_argument("--save-openrouter-key", action="store_true",
+                       help="Privately enter a key for MCP in your terminal, then exit without indexing.")
+    parser.add_argument("--index-plan", help="Matching provider plan from --index preview.")
     args = parser.parse_args()
+    if args.index == "openrouter" and not args.index_plan:
+        parser.error("Run --index preview first, then pass --index-plan with the openrouter.plan value.")
+    if args.index_plan and args.index not in ("local", "openrouter"):
+        parser.error("--index-plan requires --index local or --index openrouter.")
+    if args.index and (args.semantic_search or args.local_semantic_search):
+        parser.error("--index selects its own search provider. Omit separate semantic search flags.")
     if args.replace_codex and not args.codex:
         parser.error("--replace-codex requires --codex.")
     return args
 
 
-def client_config(args):
-    path, deck, cache = resolve_source(args)
+def client_config(args, *, source=None):
+    path, deck, cache = source or resolve_source(args)
     if not path.is_file():
         raise ValueError(f"Collection unavailable at {path}. Check --profile or --collection.")
     if not args.cache_dir and not os.getenv("ANKIAGENT_MCP_CACHE_DIR"):
         # Keep concurrent installations for different profiles and scopes independent.
-        cache /= hashlib.sha256(f"{path}\0{deck}".encode()).hexdigest()[:16]
+        cache = scoped_cache(cache, path, deck)
     print(f"Selected {path}", file=sys.stderr)
     flags = [str(ROOT / "run_mcp.py"), "--collection", str(path), "--deck", deck, "--cache-dir", str(cache)]
+    if getattr(args, "local_semantic_search", False):
+        flags.append("--local-semantic-search")
+    elif getattr(args, "semantic_search", False):
+        flags.append("--semantic-search")
     runtime = getattr(args, "anki_python", None)
     if edits_requested(args, path):
         flags.extend(["--enable-edits", "--anki-python", edit_runtime(runtime)])
@@ -56,7 +76,13 @@ async def verify(config):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    async with stdio_client(StdioServerParameters(**config)) as (read, write):
+    # The SDK otherwise strips even explicit installer environment overrides.
+    # Keep credentials out of the generated command and client JSON.
+    names = ["ANKIAGENT_DATA_DIR"]
+    if "--semantic-search" in config["args"]:
+        names.append("OPENROUTER_API_KEY")
+    env = {name: os.environ[name] for name in names if name in os.environ}
+    async with stdio_client(StdioServerParameters(**config, env=env)) as (read, write):
         async with ClientSession(read, write) as client:
             await client.initialize()
             tools = {tool.name for tool in (await client.list_tools()).tools}
@@ -73,6 +99,8 @@ async def verify(config):
                 required.update(change_tools)
             elif tools & change_tools:
                 raise ValueError("Unexpected editing tools on a read-only connection.")
+            if {"--semantic-search", "--local-semantic-search"}.intersection(config["args"]):
+                required.add("search_similar_notes")
             if not required <= tools:
                 raise ValueError("Required study tools are missing. Check the server version.")
             result = await client.call_tool("collection_status", {})
@@ -162,16 +190,85 @@ def register_antigravity(config, filename=None):
     print("Reload Antigravity and check ankiagent in MCP Servers.", file=sys.stderr)
 
 
+WHY_INDEX = ("Optional semantic search can match concepts even when the words differ, such as "
+             "‘heart attack’ and ‘myocardial infarction’. Keyword, tag and question ID searches work without it.")
+
+
+def preview_index(service):
+    from .mcp_semantic import VectorSearch, _key
+    if not service.collection_path.is_file():
+        raise ValueError("Collection unavailable. Check the selected profile or collection before indexing.")
+    print(f"Selected {service.collection_path}", file=sys.stderr)
+    return {"why": WHY_INDEX, "openrouter_key_configured": bool(_key()), "deck_scope": service.deck_scope,
+            "local": VectorSearch(service, local=True).prepare(),
+            "openrouter": VectorSearch(service).prepare(),
+            "next": "Explain the counts, costs and data sharing. Ask the user to choose --index local, "
+                    "--index openrouter or --index skip. Pass --index-plan with the selected plan for a build."}
+
+
+def save_key():
+    from getpass import getpass
+    from .settings import EnvCredentials, data_dir
+    if not sys.stdin.isatty():
+        raise ValueError("Run --save-openrouter-key in your own terminal. Never send API keys in chat.")
+    key = getpass("OpenRouter key for MCP (hidden, stored in a private plaintext file): ").strip()
+    EnvCredentials(data_dir() / "mcp").set(key)
+    print("Saved the MCP key. No index or client settings were changed.", file=sys.stderr)
+
+
+def build_index(service, provider, plan):
+    last = 0.
+
+    def progress(done, total):
+        nonlocal last
+        now = time.monotonic()
+        if now - last >= 5:
+            print(f"Indexed {done:,} of {total:,} notes…", file=sys.stderr)
+            last = now
+
+    if provider == "local":
+        print("Preparing MiniLM. Note text and query embeddings stay on this computer.", file=sys.stderr)
+    else:
+        print("Embedding pending note fronts and backs with OpenRouter. Charges may apply.", file=sys.stderr)
+    result = service.vectors.prepare(build=True, progress=progress, plan=plan)
+    print(f"Indexed {result['indexed']:,} notes. Skipped {result['skipped']:,} without text.", file=sys.stderr)
+
+
 def main():
     args = parse_args()
-    config = client_config(args)
-    print("Checking AnkiAgent and preparing your local index…", file=sys.stderr)
+    if args.save_openrouter_key:
+        save_key()
+        return
+    if args.index == "preview":
+        args.semantic_preview = True
+        service = configure(args)
+        print(json.dumps(preview_index(service), indent=2, ensure_ascii=False))
+        return
+    if args.index == "local":
+        args.local_semantic_search = True
+    if args.index == "openrouter":
+        args.semantic_search = True
+    source = resolve_source(args)
+    config = client_config(args, source=source)
+    if args.index in ("local", "openrouter"):
+        build_index(configure(args, source=source), args.index, args.index_plan)
+    print("Checking AnkiAgent and preparing your local keyword index…", file=sys.stderr)
     count, status = asyncio.run(asyncio.wait_for(verify(config), timeout=300))
     if not status["notes"]:
         raise ValueError("No notes found. Sync Anki, check your profile and deck, and retry.")
     unit = "note" if status["notes"] == 1 else "notes"
     print(f"Verified {count} tools and {status['notes']:,} {unit} in "
           f"{status['deck_scope'] or 'the whole collection'}.", file=sys.stderr)
+    vectors = status.get("vector_search", {})
+    if args.index in ("local", "openrouter") and (
+            not vectors.get("available") or vectors.get("provider") != args.index or not vectors.get("text_queries")):
+        raise ValueError("The selected index or key is unavailable to the server. Check --index preview and retry.")
+    if vectors:
+        print(f"Vector search enabled. {vectors.get('indexed', 0)} matching notes. "
+              f"Query provider is {vectors.get('provider')}. Verification did not send a query.", file=sys.stderr)
+    elif args.index is None:
+        print(WHY_INDEX, "Use --index preview during setup to compare local and OpenRouter options.",
+              file=sys.stderr)
     if status["collection_writes"]:
         print("Card, deck and note editing enabled. Review each preview before approving. Quit Anki before applying.", file=sys.stderr)
     else:
@@ -202,5 +299,5 @@ if __name__ == "__main__":
         while isinstance(first, ExceptionGroup):
             first = first.exceptions[0]
         sys.exit(f"Could not verify AnkiAgent. {first}")
-    except (ImportError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except (ImportError, ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         sys.exit(f"AnkiAgent setup: {error}")

@@ -2,7 +2,9 @@
 
 The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demo and the dated price comparison under Desktop pricing. The demo is a 30-second overview of MCP and Desktop.
 
-The MCP source version comes from `VERSION`. Desktop uses the latest published Mac installer, which can have an earlier version. Keep the assistant setup prompt identical in the README and the MCP section of the site.
+The MCP source version comes from `VERSION`. Desktop selects the highest published version with a valid Mac DMG, even if an older release was published later. For the same version it prefers the regular DMG and labels a `-preview.dmg` as a preview. Keep the MCP and Desktop prompts separate. Each should match its own README code block. The Desktop prompt also appears in the [assistant installation guide](DESKTOP_INSTALL.md). Test both copy buttons and the `#desktop-agent`, `#startup` and `#pricing` links on a narrow screen. Keep the Ambient explanation and review-only startup behavior consistent with the [Mac guide](MAC_SETUP.md).
+
+Before changing prices, check the linked OpenRouter model pages and the [Luna route data](https://openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints). Update the check date, [pricing guide](PRICING.md), README, website table and [fallback rates](DEVELOPMENT.md#openrouter-compatibility) together. Keep the one-request example distinct from a per-card estimate.
 
 ## Edit the site
 
@@ -13,7 +15,7 @@ The MCP source version comes from `VERSION`. Desktop uses the latest published M
 - `site/DEMO.md` — video contents and update notes.
 - `site/public/icon.svg` — app logo.
 - `site/build.py` — dependency-free Python builder and internal-link checks.
-- `site/test_build.py` — tests for public download selection and build validation.
+- `site/test_build.py` — tests for public download selection, prompt consistency, pricing and build validation.
 
 Run locally from the repository root:
 

@@ -1,18 +1,22 @@
 # Build and publish Mac downloads
 
-This page is for maintainers. People installing the app should use the **[Mac setup guide](../docs/MAC_SETUP.md)**.
+This page is for maintainers. For installation, see [Mac setup](../docs/MAC_SETUP.md) or [Desktop installation for assistants](../docs/DESKTOP_INSTALL.md).
 
 ## Release preparation
 
-The source version is **1.6.1**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
+The source version is **1.7.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
 
 Use [Mac release draft](../docs/CI_CD.md#prepare-a-release) on `main` with the version from `VERSION` prefixed by `v`. The workflow builds from the selected commit with pinned packages. Keep locally built previews separate. The Apple silicon preview has an ad-hoc signature and lacks Apple notarization.
 
-Before publishing, verify the draft contains the matching DMG, ZIP and manifest. Check the [release notes](RELEASE_NOTES.md), then try a fresh install using the [Mac setup guide](../docs/MAC_SETUP.md). Check first-open prompts, profile selection, saved settings and a cited response. Test a single provider and both providers together. Check local numeric tag lookup with a sample collection. Record the macOS version and chip tested.
+Before publishing, verify the draft contains the matching DMG, ZIP and manifest. Test the [command-line installer](../docs/DESKTOP_INSTALL.md#2-install-from-terminal) with `--archive` and follow the [manual verification steps](../docs/DESKTOP_INSTALL.md#manual-download-and-verification) on the app ZIP. Check the [release notes](RELEASE_NOTES.md) and [model rates](../docs/PRICING.md), then try a fresh DMG install using the [Mac setup guide](../docs/MAC_SETUP.md). Check first-open prompts, profile selection, saved settings and a cited response. Test OpenRouter setup with a new key and a previously saved key. Confirm that skipping semantic search makes no embedding requests. Check the estimate, incremental indexing, and deletion with a disposable deck. Check local numeric tag lookup with a sample collection. Verify that the three fixed models offer their supported effort levels, that OpenRouter Free Router shows Auto and zero chat cost, that follow-ups search the selected deck and that the yield line matches an exact tag on the test note. Record the macOS version and chip tested.
+
+Check both first-run paths with a test profile. Leave **Set up Ambient Tutor next** unchecked and verify Search and Tutor work without an add-on or an installation prompt. Then choose **Tutor → Ambient**. Verify that **Not now** returns to Tutor. Install through Anki, restart Anki, and check that **Connected to Anki** appears automatically. After **Start Ambient**, verify that the first explanation stays hidden until you flip the matching card. Repeat with the checkbox selected during a fresh setup and verify the app opens the guide without starting a session.
+
+Also test an upgrade from the previous release with a saved key, profile and deck. Verify the version and local search without starting a paid session. Check the toolbar resets for a new chat and a new Ambient session using a test account.
 
 After publishing, refresh the [website](../docs/WEBSITE.md) and check the public download while signed out.
 
-`dist/` is ignored by Git. Pushing the source code does **not** upload an installer. Attach the `.dmg` to a Release; do not commit API keys, `.env`, collections, or personal settings. A public download contains the app, not the maintainer's cards or credentials. Each recipient supplies their own key and deck.
+`dist/` is ignored by Git. Pushing the source code does **not** upload an installer. Attach the matching DMG, app ZIP and JSON manifest to the same release. Keep keys, `.env`, collections and personal settings out of Git. A public download contains the app, not the maintainer's cards or credentials. Each recipient supplies their own key and deck.
 
 ## Build a standalone preview
 
@@ -26,6 +30,15 @@ python packaging/build_macos.py
 ```
 
 On a host that cannot attach a disk image, add `--unmounted` to the build command. Use a fresh directory with `--output-dir` for each local preview.
+
+When a pinned version is unavailable, an existing build environment can produce a local-only preview. Leave both signing environment variables unset and keep the release pins unchanged.
+
+```sh
+python packaging/build_macos.py --local-preview --unmounted --output-dir dist/local
+python packaging/release_checks.py --artifacts dist/local --allow-local-preview
+```
+
+The manifest records installed versions and differences from the pins. These builds require an explicit `--archive` and cannot pass release validation. The default build requires every pinned version.
 
 The output is a standalone `Anki Agent.app` inside a drag-to-Applications DMG, a ZIP of the app, and a JSON manifest containing the architecture, SHA-256 checksums, notarization status, and smoke-test results. Python, native WebKit support, UI assets, and inference dependencies are included. Anki collections, caches, `.env`, settings, and API keys are excluded.
 

@@ -2,8 +2,8 @@
 
 Run directly: `python ingest.py [--force]`.
 
-The DB is rebuilt only if the deck file mtime is newer than the cached DB,
-unless --force is passed.
+Startup reuses a matching index and refreshes review-only changes in place.
+An explicit rebuild always replaces the full index.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .parse import html_to_text, iter_deck_notes
+from .parse import anki_rows, html_to_text, iter_deck_notes, looks_like_anki_collection, read_collection
 
 
 load_dotenv()
@@ -147,6 +147,12 @@ def source_signature(path: Path) -> dict:
     return signature
 
 
+def _matches_scope(meta: dict, deck_path: Path, deck_name: str | None) -> bool:
+    return (meta.get("schema_version") == SCHEMA_VERSION
+            and meta.get("deck_path") == str(deck_path)
+            and (meta.get("deck_name") or "") == (deck_name or ""))
+
+
 def needs_rebuild(
     db_path: Path, deck_path: Path, deck_name: str | None = DECK_NAME
 ) -> bool:
@@ -167,17 +173,56 @@ def needs_rebuild(
             meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
     except sqlite3.DatabaseError:
         return True
-    # Rebuild if the cache predates the current schema.
-    if meta.get("schema_version") != SCHEMA_VERSION:
-        return True
-    # Rebuild if the source path or deck filter changed since the cache was built.
-    if meta.get("deck_path") != str(deck_path):
-        return True
-    if (meta.get("deck_name") or "") != (deck_name or ""):
-        return True
-    if json.loads(meta.get("source_signature") or "{}") != source_signature(deck_path):
-        return True
-    return False
+    return (not _matches_scope(meta, deck_path, deck_name)
+            or json.loads(meta.get("source_signature") or "{}") != source_signature(deck_path))
+
+
+def _refresh_reviews(db_path: Path, deck_path: Path, deck_name: str | None) -> bool:
+    """Update only scheduling data if the scoped notes and card identities still match."""
+    if not db_path.is_file() or not looks_like_anki_collection(deck_path):
+        return False
+    with closing(sqlite3.connect(db_path)) as cache, cache:
+        cache.execute("BEGIN IMMEDIATE")
+        meta = dict(cache.execute("SELECT key, value FROM meta"))
+        if not _matches_scope(meta, deck_path, deck_name) or meta.get("card_states_available") != "1":
+            return False
+
+        with closing(read_collection(deck_path)) as source:
+            # One read transaction includes pending WAL entries. Record the signature
+            # before reading so a concurrent Anki write still shows as a later change.
+            signature = source_signature(deck_path)
+            snapshot_at = datetime.now(timezone.utc).isoformat()
+            source.execute("BEGIN")
+            data = anki_rows(source, deck_name)
+            if not data.states_available:
+                return False
+            cards = {row[0]: row[1:] for row in cache.execute(
+                "SELECT card_id, guid, ordinal, deck, queue, type, reviews, lapses, interval_days "
+                "FROM card_states"
+            )}
+            changes = []
+            for card in data.cards:
+                previous = cards.pop(card["id"], None)
+                identity = (card["guid"], card["ord"], data.decks.get(card["did"], ""))
+                if not previous or previous[:3] != identity:
+                    return False
+                state = (card["queue"], card["type"], card["reps"], card["lapses"], card["ivl"])
+                if previous[3:] != state:
+                    changes.append((*state, card["id"]))
+            if cards or not data.matches_notes(cache):
+                return False
+
+        # Publish the review changes and their timestamp together, after all checks.
+        cache.executemany(
+            "UPDATE card_states SET queue=?, type=?, reviews=?, lapses=?, interval_days=? WHERE card_id=?",
+            changes,
+        )
+        cache.executemany("UPDATE meta SET value=? WHERE key=?", [
+            (json.dumps(signature), "source_signature"),
+            (str(signature["database"][0] / 1e9), "deck_mtime"),
+            (snapshot_at, "snapshot_at"),
+        ])
+    return True
 
 
 def build(
@@ -332,8 +377,15 @@ def build(
 
 def ensure_built(force: bool = False) -> dict | None:
     """Build only if needed. Returns build stats or None if cache was reused."""
-    if not force and not needs_rebuild(DB_PATH, DECK_PATH, DECK_NAME):
-        return None
+    if not force:
+        if not needs_rebuild(DB_PATH, DECK_PATH, DECK_NAME):
+            return None
+        try:
+            if _refresh_reviews(DB_PATH, DECK_PATH, DECK_NAME):
+                return None
+        except sqlite3.DatabaseError:
+            # A damaged or older cache can still be replaced by a fresh build.
+            pass
     return build(deck_path=DECK_PATH, db_path=DB_PATH, deck_name=DECK_NAME)
 
 

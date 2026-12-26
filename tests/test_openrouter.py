@@ -34,7 +34,7 @@ class OpenRouterTests(unittest.TestCase):
         env.start(); self.addCleanup(env.stop)
         llm_client.reset_clients(); self.addCleanup(llm_client.reset_clients)
         self.store = SettingsStore(self.root / 'preferences')
-        self.store.save({'deck_path':str(self.collection), 'deck_name':'Study'}, 'gsk_saved')
+        self.store.save({'deck_path':str(self.collection), 'deck_name':'Study'}, 'sk-or-saved')
         backend = Flask('fixture'); backend.add_url_rule('/', view_func=lambda: 'Ready')
         self.manager = DesktopManager(self.store, Mock(return_value=backend))
         self.validator = Mock()
@@ -45,44 +45,42 @@ class OpenRouterTests(unittest.TestCase):
         return self.client.post('/api/setup/' + route, json=data, base_url='http://127.0.0.1',
             headers={'X-AnkiAgent-Setup-Token':self.manager.token})
 
-    def test_saving_both_keys_exposes_both_catalogs_and_keeps_saved_keys(self):
+    def test_only_openrouter_is_saved_and_old_key_is_never_reused(self):
+        self.store.vault.path.write_text("GROQ_API_KEY=gsk_saved\n")
+        legacy = {**self.store.read(), 'provider':'groq'}
+        self.store.path.write_text(json.dumps(legacy))
+        self.manager = DesktopManager(self.store, self.manager.backend_factory)
+        app, _ = create_desktop_app(self.manager, key_validator=self.validator)
+        self.client = Client(app, Response)
+        self.manager._prepare()
+        self.assertEqual(self.manager.status, 'setup')
+        self.assertIn("OpenRouter", self.manager.message)
+        self.assertEqual(self.manager.config["deck_name"], "Study")
         with patch.object(self.manager, 'prepare'):
             r = self.post('save', {'path':str(self.collection), 'deck':'Study',
-                'keys': {'groq':'gsk_updated', 'openrouter':'sk-or-saved'}})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.validator.call_count, 2)
-        self.assertEqual(self.store.get_key('groq'), 'gsk_updated')
-        self.assertEqual(self.store.get_key('openrouter'), 'sk-or-saved')
+                                   'keys': {'openrouter':'sk-or-new'}})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(self.post('save', {'path':str(self.collection),
+                'keys':{'openrouter':''}}).status_code, 200)
+        self.validator.assert_called_once_with('sk-or-new', 'openrouter')
+        self.assertEqual(self.store.get_key(), 'sk-or-new')
         self.assertEqual(self.store.vault.path.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn('sk-or-saved', self.store.path.read_text())
+        self.assertNotIn('sk-or-new', self.store.path.read_text())
+        self.assertIn('GROQ_API_KEY=gsk_saved', self.store.vault.path.read_text())
         self.manager._prepare()
         self.assertEqual(self.manager.status, 'ready')
-        self.assertEqual(llm_client.available_models(), {**llm_client.GROQ_MODELS, **llm_client.OPENROUTER_MODELS})
-        self.assertNotIn('google/gemini-2.5-flash-lite', llm_client.available_models())
-        self.assertEqual(llm_client.get_provider('google/gemini-3.8-flash'), 'openrouter')
-        self.assertEqual(llm_client.get_provider('openai/gpt-oss-120b'), 'groq')
-        with patch.object(self.manager, 'prepare'):
-            self.assertEqual(self.post('save', {'path':str(self.collection), 'deck':'Study',
-                'keys': {'groq':'', 'openrouter':''}}).status_code, 200)
-        self.assertEqual(self.store.get_key('groq'), 'gsk_updated')
-        self.assertEqual(self.store.get_key('openrouter'), 'sk-or-saved')
+        self.assertEqual(llm_client.available_models(), llm_client.OPENROUTER_MODELS)
+        with self.assertRaises(ValueError):
+            llm_client.get_model("openai/gpt-oss-120b")
 
-    def test_either_provider_alone_limits_the_catalog_and_sets_default(self):
-        for provider, key, catalog in [('groq','gsk_saved',llm_client.GROQ_MODELS),
-                                      ('openrouter','sk-or-saved',llm_client.OPENROUTER_MODELS)]:
-            with self.subTest(provider=provider):
-                self.store.vault.path.unlink(missing_ok=True)
-                self.store.vault.set(key, provider)
-                os.environ['OPENROUTER_API_KEY'] = 'sk-or-stale'
-                os.environ['GROQ_API_KEY'] = 'gsk_stale'
-                self.manager._prepare()
-                self.assertEqual(self.manager.status, 'ready')
-                self.assertEqual(llm_client.available_models(), catalog)
-                self.assertIn(llm_client.get_model(), catalog)
-                other = 'groq' if provider == 'openrouter' else 'openrouter'
-                self.assertEqual(os.environ[other.upper() + '_API_KEY'], '')
-                missing = next(iter(llm_client.GROQ_MODELS if other == 'groq' else llm_client.OPENROUTER_MODELS))
-                with self.assertRaises(ValueError): llm_client.get_model(missing)
+    def test_openrouter_launch_survives_deprecated_provider_in_settings(self):
+        self.store.path.write_text(json.dumps({**self.store.read(), "provider":"groq"}))
+        manager = DesktopManager(self.store, self.manager.backend_factory)
+        manager._prepare()
+        self.assertEqual(manager.status, "ready")
+        self.assertEqual(os.environ["OPENROUTER_API_KEY"], "sk-or-saved")
+        self.assertEqual(os.environ["LLM_PROVIDER"], "openrouter")
+        self.assertEqual(set(llm_client.model_groups()), {"OpenRouter"})
 
     def test_no_key_or_invalid_key_cannot_partially_save_other_keys(self):
         self.store.vault.path.unlink()
@@ -99,31 +97,29 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(r.status_code, 400)
             prepare.assert_not_called()
 
-    def test_concurrent_requests_route_by_model_without_changing_default_provider(self):
+    def test_concurrent_requests_use_openrouter_without_changing_the_model(self):
         barrier = Barrier(2)
-        groq, router = Mock(), Mock()
+        router = Mock()
         sent = {}
-        def complete(provider, **kwargs):
-            sent[provider] = kwargs
+        def complete(**kwargs):
+            sent[kwargs['model']] = kwargs
             barrier.wait(timeout=5)
             return NS(choices=[NS(message=NS(content='{"keep":[]}'))])
-        groq.chat.completions.create.side_effect = lambda **kw: complete('groq', **kw)
-        router.chat.completions.create.side_effect = lambda **kw: complete('openrouter', **kw)
-        with patch.dict(os.environ, {'ANKIAGENT_PROVIDERS':'groq,openrouter','LLM_PROVIDER':'groq'}), \
-             patch.object(llm_client, '_GROQ_CLIENT', groq), patch.object(llm_client, '_OPENROUTER_CLIENT', router):
+        router.chat.completions.create.side_effect = complete
+        with patch.object(llm_client, '_OPENROUTER_CLIENT', router):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(llm._screen_batch, 'heart', [], [(0,{'front':'Heart'})], model=m)
-                           for m in ('openai/gpt-oss-120b','openai/gpt-6-luna')]
+                           for m in ('deepseek/deepseek-v4.1-flash-1214','openai/gpt-6-luna')]
                 for future in futures:
                     self.assertIsNone(future.result()[1])
-            self.assertEqual(os.environ['LLM_PROVIDER'], 'groq')
-        self.assertIn('max_completion_tokens', sent['groq'])
-        self.assertIn('max_tokens', sent['openrouter'])
-        self.assertNotIn('temperature', sent['openrouter'])
-        self.assertNotIn('include_reasoning', sent['openrouter'])
-        self.assertEqual(sent['openrouter']['extra_body']['reasoning']['effort'], 'low')
+        self.assertEqual(len(sent), 2)
+        for options in sent.values():
+            self.assertIn('max_tokens', options)
+            self.assertNotIn('include_reasoning', options)
+            self.assertEqual(options['extra_body']['reasoning']['effort'], 'low')
+        self.assertNotIn('temperature', sent['openai/gpt-6-luna'])
 
-    def test_search_planner_preserves_gemini_signatures_for_tool_results(self):
+    def test_search_planner_preserves_provider_signatures_for_tool_results(self):
         signature = [{'index':0,'type':'reasoning.encrypted','data':'opaque-signature'}]
         calls = []
         def handler(request):
@@ -134,12 +130,12 @@ class OpenRouterTests(unittest.TestCase):
                     'id':'tag1','type':'function','function':{'name':'find_tags','arguments':'{"substring":"heart"}'},
                     'extra_content':{'google':{'thought_signature':'tool-signature'}}}])
             return httpx2.Response(200,json={'id':'test','object':'chat.completion','created':0,
-                'model':'google/gemini-3.8-flash','choices':[{'index':0,'finish_reason':'tool_calls' if len(calls)==1 else 'stop','message':message}]})
+                'model':'deepseek/deepseek-v4.1-flash-1214','choices':[{'index':0,'finish_reason':'tool_calls' if len(calls)==1 else 'stop','message':message}]})
         with patch.dict(os.environ, {'ANKIAGENT_PROVIDERS':'groq,openrouter'}):
             with OpenAI(api_key='sk-or-fixture',base_url=llm_client.OPENROUTER_BASE_URL,
                 http_client=httpx2.Client(transport=httpx2.MockTransport(handler))) as client:
                 with patch.object(llm_client,'_OPENROUTER_CLIENT',client), patch.object(llm.search,'find_tags',return_value=[]):
-                    plan = llm._run_planner('Find cards','heart',{'thinking':[]},model='google/gemini-3.8-flash')
+                    plan = llm._run_planner('Find cards','heart',{'thinking':[]},model='deepseek/deepseek-v4.1-flash-1214')
         self.assertEqual(plan, {'keywords':'heart'})
         assistant = next(m for m in calls[1]['messages'] if m['role']=='assistant')
         self.assertEqual(assistant['reasoning_details'], signature)
@@ -152,14 +148,14 @@ class OpenRouterTests(unittest.TestCase):
             with patch.object(self.manager, 'prepare'):
                 r = self.post('save', {'path':str(self.collection),'keys':{}})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.store.get_key('groq'), 'gsk_initial')
+        self.assertNotIn('GROQ_API_KEY', self.store.vault.path.read_text())
         self.assertEqual(self.store.get_key('openrouter'), 'sk-or-initial')
 
     def test_key_status_never_returns_secrets(self):
         self.store.vault.set('sk-or-secret', 'openrouter')
         r = self.client.get('/api/setup/state', base_url='http://127.0.0.1',
             headers={'X-AnkiAgent-Setup-Token':self.manager.token})
-        self.assertEqual(r.get_json()['saved_keys'], {'groq':True, 'openrouter':True})
+        self.assertEqual(r.get_json()['saved_keys'], {'openrouter':True})
         self.assertNotIn(b'sk-or-secret', r.data)
         self.assertNotIn(b'gsk_saved', r.data)
 
@@ -203,7 +199,45 @@ class OpenRouterTests(unittest.TestCase):
         self.assertNotIn('max_completion_tokens', payload)
         self.assertEqual(payload['reasoning'], {'effort':'low'})
 
-    def test_streamed_gemini_tool_signature_and_citations_survive_next_round(self):
+    def test_free_router_ambient_uses_router_for_every_round_and_counts_actual_tokens(self):
+        calls, events = [], []
+        def handler(request):
+            calls.append(json.loads(request.content))
+            first = len(calls) == 1
+            if first:
+                delta = {"tool_calls": [{"index": 0, "id": "lookup", "type": "function",
+                         "function": {"name": "search_deck", "arguments": '{"query":"alternative"}'}}]}
+            else:
+                delta = {"content": "Answer [1].\n\n**Tell them apart**\n- One [1].\n- Alternative [2]."}
+            chunks = [
+                {"id":"test", "object":"chat.completion.chunk", "created":0,
+                 "model": "example/first:free" if first else "example/second:free",
+                 "choices":[{"index":0, "delta":delta, "finish_reason":"tool_calls" if first else "stop"}]},
+                {"choices":[], "usage":{"prompt_tokens":150, "completion_tokens":40, "total_tokens":190}},
+            ]
+            body = "".join("data: "+json.dumps(c)+"\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return httpx2.Response(200, text=body, headers={"content-type":"text/event-stream"})
+
+        with OpenAI(api_key="sk-or-fixture", base_url=llm_client.OPENROUTER_BASE_URL,
+                    http_client=httpx2.Client(transport=httpx2.MockTransport(handler))) as client, \
+                patch.object(llm, "get_client", return_value=client), \
+                patch.object(llm.search, "related_notes", return_value=[]), \
+                patch.object(llm.search, "fast_search", return_value=[{"guid":"two","front":"Alternative"}]):
+            answer, sources, debug = llm.tutor_chat([{"role":"user", "content":"One"}],
+                review_note={"guid":"one","front":"One"}, model="openrouter/free", effort="auto", on_event=events.append)
+        self.assertIn("Tell them apart", answer)
+        self.assertEqual([s["guid"] for s in sources if s["cited"]], ["one","two"])
+        self.assertEqual(calls[0]["tool_choice"]["function"]["name"], "search_deck")
+        self.assertEqual(len(calls), 2)
+        for payload in calls:
+            self.assertEqual(payload["model"], "openrouter/free")
+            self.assertNotIn("reasoning", payload)
+            self.assertNotIn("temperature", payload)
+            self.assertTrue(payload["stream"])
+        self.assertEqual(debug["usage"], dict(input_tokens=300, output_tokens=80, cost_usd=0,
+                                               estimated=False, unpriced=False))
+
+    def test_streamed_provider_tool_signature_and_citations_survive_next_round(self):
         calls = []
         def handler(request):
             payload = json.loads(request.content); calls.append(payload)
@@ -215,9 +249,12 @@ class OpenRouterTests(unittest.TestCase):
                 ]; finish = 'tool_calls'
             else:
                 deltas = [{'content':'Explanation [1].'}]; finish = 'stop'
-            chunks = [{'id':'test','object':'chat.completion.chunk','created':0,'model':'google/gemini-3.8-flash',
+            chunks = [{'id':'test','object':'chat.completion.chunk','created':0,'model':'deepseek/deepseek-v4.1-flash-1214',
                        'choices':[{'index':0,'delta':d,'finish_reason':None}]} for d in deltas]
             chunks.append({'choices':[{'index':0,'delta':{},'finish_reason':finish}]})
+            chunks.append({'choices':[], 'usage':{'prompt_tokens':100 * len(calls), 'completion_tokens':23,
+                'total_tokens':100 * len(calls) + 23, 'cost':.00017,
+                'completion_tokens_details':{'reasoning_tokens':12}}})
             body = ''.join('data: '+json.dumps(c)+'\n\n' for c in chunks) + 'data: [DONE]\n\n'
             return httpx2.Response(200, text=body, headers={'content-type':'text/event-stream'})
         events = []
@@ -225,15 +262,20 @@ class OpenRouterTests(unittest.TestCase):
             with OpenAI(api_key='sk-or-fixture', base_url=llm_client.OPENROUTER_BASE_URL,
                 http_client=httpx2.Client(transport=httpx2.MockTransport(handler))) as client:
                 with patch.object(llm, 'get_client', return_value=client), patch.object(llm.search, 'fast_search', return_value=[{'guid':'one','front':'Heart'}]):
-                    answer, sources, debug = llm.tutor_chat([{'role':'user','content':'Explain heart'}], model='google/gemini-3.8-flash', on_event=events.append)
+                    answer, sources, debug = llm.tutor_chat([{'role':'user','content':'Explain heart'}], model='deepseek/deepseek-v4.1-flash-1214', on_event=events.append)
         self.assertEqual(answer, 'Explanation [1].')
+        self.assertEqual(debug["usage"]["input_tokens"], 300)
+        self.assertEqual(debug["usage"]["output_tokens"], 46)
+        self.assertAlmostEqual(debug["usage"]["cost_usd"], .00034)
+        self.assertFalse(debug["usage"]["estimated"])
+        self.assertEqual([e["usage"] for e in events if e["event"] == "usage"][-1], debug["usage"])
         self.assertTrue(sources[0]['cited'])
         self.assertEqual(len(calls), 2)
         assistant = next(m for m in calls[1]['messages'] if m['role']=='assistant')
         self.assertEqual(assistant['reasoning_details'][0]['data'], 'opaque-signature')
         self.assertEqual(assistant['tool_calls'][0]['extra_content']['google']['thought_signature'], 'token')
         self.assertFalse(any('opaque' in str(e) for e in events))
-        self.assertEqual(calls[0]['temperature'], .2)
+        self.assertNotIn('temperature', calls[0])
         self.assertNotIn('error', debug)
 
 

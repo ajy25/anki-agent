@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import json
 import queue
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -36,8 +37,8 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 from .ingest import DECK_PATH, ensure_built
 from .media import IMAGE_TYPES, is_media_filename, resolve_media_dir, rewrite_image_sources
 from .parse import DISPLAY_ALLOWED_ATTRS, DISPLAY_ALLOWED_TAGS
-from . import ingest, search, study
-from .llm_client import available_models, get_model, model_groups
+from . import ambient, ingest, search, semantic, study
+from .llm_client import available_models, effort_levels, get_effort, get_model, model_groups
 
 load_dotenv()
 
@@ -48,13 +49,16 @@ app = Flask(
 )
 app.config["MEDIA_DIR"] = resolve_media_dir(DECK_PATH)
 
-# Build the index on startup if needed.
-_stats = ensure_built(force=False)
-if _stats:
-    app.logger.info(
-        "Built index: %d notes, %d tags in %.1fs",
-        _stats["notes"], _stats["tags"], _stats["seconds"],
-    )
+# DesktopManager owns startup and profile changes. Only the browser entry point
+# initializes here, so an Anki write during a Desktop build cannot trigger a second one.
+if "ANKIAGENT_PROVIDERS" not in os.environ:
+    _stats = ensure_built()
+    semantic.attach()
+    if _stats:
+        app.logger.info(
+            "Built index: %d notes, %d tags in %.1fs",
+            _stats["notes"], _stats["tags"], _stats["seconds"],
+        )
 
 
 def _sanitize(html_str: str) -> str:
@@ -82,7 +86,7 @@ def _present(note: dict) -> dict:
 @app.route("/")
 def index():
     return render_template("index.html", models=available_models(), default_model=get_model(),
-                           model_groups=model_groups())
+                           model_groups=model_groups(), effort_levels=effort_levels, get_effort=get_effort)
 
 
 @app.route("/media")
@@ -113,7 +117,9 @@ def api_stats():
     stats = search.stats()
     meta = dict(search.get_conn().execute("SELECT key,value FROM meta"))
     info = ingest.source_signature(ingest.DECK_PATH) if ingest.DECK_PATH.is_file() else None
+    index = semantic.current()
     return jsonify({
+        "semantic": index.status() if index else None,
         **stats, "snapshot_at": meta.get("snapshot_at"),
         "states_available": meta.get("card_states_available") == "1",
         "changed": info != json.loads(meta.get("source_signature", "{}")) if info else None,
@@ -128,6 +134,24 @@ def api_refresh():
     except (ValueError, OSError, RuntimeError) as error:
         return jsonify(error=str(error)), 409
     return api_stats()
+
+
+@app.route("/api/semantic", methods=["GET", "POST"])
+def api_semantic():
+    index = semantic.current(preview=request.method == "GET")
+    if not index:
+        return jsonify(error="Semantic search is unavailable. Refresh your deck and try again."), 409
+    if request.method == "GET":
+        return jsonify(index.status()), 200, {"Cache-Control": "no-store"}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a search settings object."), 400
+    try:
+        return jsonify(index.change(data.get("action"), data.get("automatic"), data.get("token")))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    except (OSError, sqlite3.Error):
+        return jsonify(error="Could not update the local index. Check available disk space."), 409
 
 
 @app.get("/api/id-branches")
@@ -178,9 +202,11 @@ def _sidebar_tags(data) -> list[str]:
 
 @app.get("/api/search")
 @app.post("/api/question-ids")
+@app.post("/api/hybrid-search")
 def api_search():
-    by_id = request.method == "POST"
-    data = (request.get_json(silent=True) or {}) if by_id else request.args
+    by_id = request.path == "/api/question-ids"
+    hybrid = request.path == "/api/hybrid-search"
+    data = (request.get_json(silent=True) or {}) if request.method == "POST" else request.args
     if not hasattr(data, "get"):
         return jsonify(error="Expected a search object."), 400
     q = "" if by_id else str(data.get("q", "")).strip()
@@ -198,7 +224,8 @@ def api_search():
             question_tags = [t for group in mapping.values() for t in group]
             block = study.block(con, mapping, deck, state, tags)
         page = search.search_page(q, limit=limit, offset=offset, count=True, deck=deck,
-                                  exact_tags=tags, state=state, question_tags=question_tags)
+                                  exact_tags=tags, state=state, question_tags=question_tags,
+                                  semantic_query=q if hybrid else "")
     except (ValueError, TypeError) as error:
         return jsonify(error=str(error)), 400
     search.add_badges(page["results"], deck)
@@ -219,6 +246,7 @@ def api_search_assist():
     try:
         tags = _sidebar_tags(data)
         model = get_model(data.get("model"))
+        effort = get_effort(model, data.get("effort"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     q = str(data.get("q", "")).strip()
@@ -233,7 +261,7 @@ def api_search_assist():
     if data.get("stream") is True:
         def run(emit, cancelled):
             from .llm import assisted_search
-            results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model,
+            results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model, effort=effort,
                 on_event=emit, cancelled=cancelled)
             search.add_badges(results, deck)
             return {"query": q, "plan": plan, "results": [_present(r) for r in results],
@@ -242,7 +270,7 @@ def api_search_assist():
         return _stream_response(run, "AI search failed. Please try again.")
     try:
         from .llm import assisted_search
-        results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model)
+        results, plan, debug = assisted_search(q, limit=limit, deck=deck, exact_tags=tags, model=model, effort=effort)
     except Exception as e:
         app.logger.warning("assisted_search failed: %s", e)
         return jsonify({"query": q, "plan": {}, "results": [],
@@ -274,6 +302,7 @@ def api_deep_search():
     try:
         tags = _sidebar_tags(data)
         model = get_model(data.get("model"))
+        effort = get_effort(model, data.get("effort"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     q = str(data.get("q", "")).strip()
@@ -290,7 +319,7 @@ def api_deep_search():
     if data.get("stream") is True:
         def run(emit, cancelled):
             from .llm import deep_search
-            out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model,
+            out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model, effort=effort,
                 on_event=emit, cancelled=cancelled)
             results = out.get("results") or []
             search.add_badges(results, deck)
@@ -301,7 +330,7 @@ def api_deep_search():
         return _stream_response(run, "Deep search failed. Please try again.")
     try:
         from .llm import deep_search
-        out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model)
+        out = deep_search(q, refinements=refinements, confirm=confirm, deck=deck, exact_tags=tags, model=model, effort=effort)
     except Exception as e:
         app.logger.warning("deep_search failed: %s", e)
         return jsonify({"status": "error", "query": q, "results": [],
@@ -337,7 +366,7 @@ def api_deep_search():
 # Moving cards between decks (native Anki writes)
 # ---------------------------------------------------------------------------
 
-_WRITE_PATHS = ("/api/move", "/api/moves", "/api/tutor/settings", "/api/refresh")
+_WRITE_PATHS = ("/api/semantic", "/api/hybrid-search", "/api/move", "/api/moves", "/api/tutor/settings", "/api/refresh")
 
 
 @app.before_request
@@ -360,9 +389,16 @@ def _guard_writes():
 @app.route("/api/tutor/settings", methods=["GET", "POST"])
 def api_tutor_settings():
     from .tutor_settings import default_prompts, read_prompts, save_prompts
+    mode = request.args.get("mode", "tutor")
+    if mode not in ("tutor", "ambient"):
+        return jsonify(error="Choose Tutor or Ambient Tutor."), 400
+    is_ambient = mode == "ambient"
     try:
-        settings = save_prompts(request.get_json(silent=True)) if request.method == "POST" else read_prompts()
-        response = jsonify({"settings": settings, "defaults": default_prompts()})
+        if request.method == "POST":
+            settings = save_prompts(request.get_json(silent=True), ambient=is_ambient)
+        else:
+            settings = read_prompts(ambient=is_ambient)
+        response = jsonify({"settings": settings, "defaults": default_prompts(ambient=is_ambient)})
     except ValueError as error:
         response = jsonify(error=str(error))
         response.status_code = 400
@@ -534,6 +570,30 @@ def _stream_response(run, failure_message: str) -> Response:
     return response
 
 
+@app.get("/api/ambient/addon")
+def ambient_addon():
+    return Response(ambient.addon_package(), mimetype="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{ambient.ADDON_NAME}"'})
+
+
+@app.get("/api/ambient/status")
+def ambient_status():
+    origin = request.headers.get("Origin")
+    if origin and origin != request.host_url.rstrip("/"):
+        abort(403)
+    return jsonify(status=ambient.setup_status()), {"Cache-Control": "no-store"}
+
+
+@app.get("/api/ambient/events")
+def ambient_events():
+    origin = request.headers.get("Origin")
+    if origin and origin != request.host_url.rstrip("/"):
+        abort(403)
+    stream = ambient.review_stream(request.args.get("deck", ""), request.environ.get("ankiagent.ready"))
+    return Response(stream, mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @app.route("/api/tutor", methods=["POST"])
 def api_tutor():
     """Answer the current user message with read-only deck search and citations."""
@@ -543,6 +603,7 @@ def api_tutor():
     data = request.get_json(silent=True) or {}
     try:
         model = get_model(data.get("model"))
+        effort = get_effort(model, data.get("effort"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     raw = data.get("messages") or []
@@ -570,6 +631,14 @@ def api_tutor():
     if not cleaned or cleaned[-1]["role"] != "user":
         return jsonify({"error": "need_user_message"}), 400
     deck = str(data.get("deck", "")).strip()
+    options = {}
+    if "ambient_card_id" in data:
+        note = ambient.review_note(data["ambient_card_id"], deck, cleaned[-1]["content"])
+        if not note or len(cleaned) != 1:
+            return jsonify(error="The indexed card changed. Refresh your deck."), 409
+        options["review_note"] = note
+    elif data.get("ambient") is True:
+        options["ambient"] = True
 
     def payload(answer, sources, debug):
         search.add_badges(sources, deck)
@@ -581,10 +650,10 @@ def api_tutor():
 
     if data.get("stream") is True:
         def run(emit, cancelled):
-            return payload(*tutor_chat(cleaned, deck=deck, model=model, on_event=emit, cancelled=cancelled))
+            return payload(*tutor_chat(cleaned, deck=deck, model=model, effort=effort, on_event=emit, cancelled=cancelled, **options))
         return _stream_response(run, failure)
     try:
-        answer, sources, debug = tutor_chat(cleaned, deck=deck, model=model)
+        answer, sources, debug = tutor_chat(cleaned, deck=deck, model=model, effort=effort, **options)
     except Exception as e:
         app.logger.warning("tutor_chat failed: %s", e)
         return jsonify({"error": str(e)}), 500
