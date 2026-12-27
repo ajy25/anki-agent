@@ -1,22 +1,52 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:03.000
-What if you could talk to your Anki deck?
+00:00:00.000 --> 00:00:03.000 line:0
+[Instrumental music]
+Four ways to study with Anki Agent MCP
 
-00:00:03.000 --> 00:00:06.000
-Anki Agent MCP connects Anki to ChatGPT
+00:00:03.100 --> 00:00:07.040 line:0
+Ask your AI assistant which anatomy
+topic has the fewest mature cards.
 
-00:00:06.000 --> 00:00:11.000
-Find your weakest subject by card maturity
+00:00:07.090 --> 00:00:13.390 line:0
+Compare review progress. Shoulder has
+3 mature cards, hip has 9 and knee has 12.
 
-00:00:11.000 --> 00:00:16.000
-Match a lecture PDF to the AnKing cards that cover it
+00:00:13.510 --> 00:00:18.180 line:0
+Give your assistant the lecture slides
+and ask it to find matching cards.
 
-00:00:16.000 --> 00:00:21.000
-Preview a card move, approve it, and undo if needed
+00:00:18.220 --> 00:00:23.840 line:0
+Seven cards match two topics.
+The search found no match for the third.
 
-00:00:21.000 --> 00:00:25.000
-Anki Agent Desktop: Deep Search by question ID and Tutor answers with source cards
+00:00:23.990 --> 00:00:27.490 line:0
+Sync and quit Anki before editing your collection.
 
-00:00:25.000 --> 00:00:30.000
-Anki Agent: free and open source
+00:00:27.540 --> 00:00:33.610 line:0
+Check both sides of the new card
+and its destination before approving it.
+
+00:00:33.660 --> 00:00:36.330 line:0
+The new card goes into your review deck.
+
+00:00:36.460 --> 00:00:39.940 line:0
+Paste the question IDs you missed.
+
+00:00:39.980 --> 00:00:43.330 line:0
+Cards tagged with two IDs count only once.
+
+00:00:43.460 --> 00:00:50.420 line:0
+Preview the move and confirm the destination.
+All 12 cards keep their schedules.
+
+00:00:50.560 --> 00:00:55.790 line:0
+Reopen Anki and sync to start your review.
+
+00:00:56.000 --> 00:00:58.000 line:0
+13 cards ready to review.
+Connect Anki to your AI assistant.
+
+00:00:58.000 --> 00:01:00.000 line:0
+ajy25.github.io/anki-agent
+Free and open source. Your assistant’s fees may apply.

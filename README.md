@@ -9,10 +9,11 @@ Anki Agent offers **two independent products**. Sync Anki on your computer, then
 
 ## Demos
 
-| MCP and Desktop overview · 30 seconds | Ambient Tutor · 40 seconds |
+| Anki Agent MCP · 60 seconds | Ambient Tutor · 40 seconds |
 | --- | --- |
-| https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e | https://github.com/user-attachments/assets/4b555214-17c3-474b-aa8a-1c3aaed72ecb |
-| [Watch the overview with captions](https://ajy25.github.io/anki-agent/#demo) | [Watch Ambient Tutor with captions](https://ajy25.github.io/anki-agent/#ambient-demo) |
+| https://github.com/user-attachments/assets/d3c23c4f-9130-49f9-baca-2dad30285db9 | https://github.com/user-attachments/assets/4b555214-17c3-474b-aa8a-1c3aaed72ecb |
+| Compare progress, match lecture topics, add a card and organize missed questions. | Flip a card, compare similar drugs and open a citation to see the source card. |
+| [Watch MCP with captions](https://ajy25.github.io/anki-agent/#demo) | [Watch Ambient Tutor with captions](https://ajy25.github.io/anki-agent/#ambient-demo) |
 
 ## Anki Agent MCP
 

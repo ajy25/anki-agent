@@ -1,6 +1,6 @@
 # GitHub Pages website
 
-The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demos and the dated price comparison under Desktop pricing. The 30-second overview of MCP and Desktop and the 40-second Ambient Tutor walkthrough each have a player in the Desktop setup section. The product cards link to `#demo` and `#ambient-demo` respectively.
+The public site is **https://ajy25.github.io/anki-agent/**. It presents two independent products, Anki Agent MCP and Anki Agent Desktop. Keep both setup paths above the demos and the dated price comparison under Desktop pricing. The MCP card links to the 60-second walkthrough at `#demo`. The Desktop card links to the 40-second Ambient Tutor walkthrough at `#ambient-demo`.
 
 The MCP source version comes from `VERSION`. Desktop selects the highest published version with a valid Mac DMG, even if an older release was published later. For the same version it prefers the regular DMG and labels a `-preview.dmg` as a preview. Keep the MCP and Desktop prompts separate. Each should match its own README code block. The Desktop prompt also appears in the [assistant installation guide](DESKTOP_INSTALL.md). Test both copy buttons and the `#desktop-agent`, `#startup` and `#pricing` links on a narrow screen. Keep the Ambient explanation and review-only startup behavior consistent with the [Mac guide](MAC_SETUP.md).
 
@@ -10,7 +10,7 @@ Before changing prices, check the linked OpenRouter model pages and the [Luna ro
 
 - `site/public/index.html` — page content and layout.
 - `site/public/style.css` — responsive styling.
-- `site/public/demo.mp4` — a 30-second animated overview of Anki Agent MCP and Desktop.
+- `site/public/demo.mp4` — four ways to use Anki Agent MCP in a study session.
 - `site/public/demo-poster.jpg` and `demo.vtt` — a still from the video and scene captions.
 - `site/public/ambient-tutor.mp4`, `ambient-tutor-poster.jpg` and `ambient-tutor.vtt` — the Ambient Tutor walkthrough, poster and captions.
 - `site/DEMO.md` — video contents and update notes.

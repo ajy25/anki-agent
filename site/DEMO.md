@@ -1,22 +1,15 @@
 # Demo videos
 
-## MCP and Desktop overview
+## Four ways to study with MCP
 
-`public/demo.mp4` is a 30-second animated overview of Anki Agent, added on 2026-12-15 (1920×1080, H.264, 60 fps, AAC stereo). It replaces the earlier 17-second screen recording of Desktop 1.3.1.
+`public/demo.mp4` follows one study session with a simulated assistant and a disposable 45-card Anki collection (60 seconds, 1920×1080, H.264, 30 fps, AAC stereo). The prompts and interface are scripted. Anki Agent MCP supplied the counts and verified both edits on the sample collection.
 
-Scenes, matching `public/demo.vtt`:
+1. **0:03 · Compare study progress.** Each anatomy topic has 15 cards. The shoulder, hip and knee groups have 3, 9 and 12 mature cards respectively. A mature card has a review interval of at least 21 days.
+2. **0:13 · Match lecture topics.** The assistant compares three topics from a sample shoulder lecture against the collection. Two have matches. The third needs a closer look.
+3. **0:24 · Draft a card.** After syncing and closing Anki, the student previews the front, back and destination before approving one new card in `Review::Shoulder`. The example uses [the suprascapular nerve’s motor distribution](https://www.ncbi.nlm.nih.gov/books/NBK557880/).
+4. **0:36 · Organize missed questions.** Three sample question IDs match 12 unique cards. The student reviews a second preview and approves moving the 12 cards into the same deck, bringing its total to 13. The existing cards keep their schedules.
 
-1. 0–3 s: "What if you could talk to your Anki deck?"
-2. 3–6 s: Anki Agent MCP connecting Anki to ChatGPT.
-3. 6–11 s: Finding the weakest AnKing subject by card maturity.
-4. 11–16 s: Matching a lecture PDF to AnKing cards.
-5. 16–21 s: Previewing a card move, approving it, and offering Undo.
-6. 21–25 s: Anki Agent Desktop with Deep Search by question ID and a Tutor answer linked to its source card.
-7. 25–30 s: Closing title with the website address.
-
-The animation uses sample card counts, percentages and question IDs. It contains no personal collection data, API keys or credentials.
-
-`public/demo-poster.jpg` is the frame at 2.5 s. `public/demo.vtt` supplies scene captions.
+`public/demo-poster.jpg` shows the progress comparison at 11 seconds. `public/demo.vtt` supplies optional English captions at the top of the frame. The video already has on-screen captions, so leave the track off by default.
 
 ## Ambient Tutor
 
