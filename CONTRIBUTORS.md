@@ -5,6 +5,7 @@ Anki Agent contributors:
 - Andrew Yang
 - Saajan Patel
 - Kevin Zhang
+- Aaron Seto
 
 Anki Agent is available under the [MIT License](LICENSE).
 
