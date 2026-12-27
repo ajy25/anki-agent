@@ -6,7 +6,7 @@
   <meta name="description" content="Connect your Anki collection to your own AI assistant with Anki Agent MCP, or search and study in Anki Agent Desktop for Mac. Install either product independently.">
   <title>Anki Agent — MCP server and Mac desktop app</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.7.0">
+  <link rel="stylesheet" href="style.css?v=1.7.1">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -88,9 +88,9 @@ Leave my cards unchanged. Verify collection_status and report the scope, note co
         <ul>
           <li><strong>Tutor</strong> searches the deck on every turn. Choose reasoning effort beside the model picker. Free Router uses automatic effort.</li>
           <li><strong>Semantic search</strong> finds related concepts. Check the estimated cost before clicking <strong>Build index</strong>.</li>
-          <li><strong>Ambient Tutor</strong> searches your deck when a question appears and reveals the explanation when you flip. Set up the optional add-on in <strong>Tutor → Ambient</strong>. Undo can reuse the last three explanations without another model request.</li>
+          <li><strong>Ambient Tutor</strong> reveals an explanation when you flip. In <strong>Tutor → Ambient</strong>, install or update the optional add-on to version 1.2. <strong>Prepare one card ahead</strong> starts when the question appears. It defaults on and can use credits for skipped predictions. <strong>Again</strong> can reuse the explanation and citations until Good, Easy, the next study day or quitting Desktop.</li>
         </ul>
-        <p>Ambient aims for about 150 words, with pharmacology or pathology when relevant. <strong>Tell them apart</strong> can compare several similar concepts. Each gets a distinguishing clue and a citation you can open. The last line shows the reviewed card’s yield tag. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#customize-tutor-and-track-usage">Customize Tutor</a>.</p>
+        <p>Ambient aims for about 150 words. Cards naming several drugs can go longer so each gets its own indications, mechanism, adverse effects and precautions. <strong>Tell them apart</strong> compares similar concepts with a distinguishing clue and citation for each. The last line shows the reviewed card’s yield tag. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#customize-tutor-and-track-usage">Customize Tutor</a>.</p>
         <details id="desktop-agent">
           <summary>Install Desktop with an assistant</summary>
           <p>Sync Anki, then paste this into an assistant with access to your Mac. The <a href="https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md">installation guide</a> covers first installs and upgrades. You can also <a href="https://github.com/ajy25/anki-agent/blob/main/docs/DESKTOP_INSTALL.md#2-install-from-terminal">install from Terminal</a> and choose the destination folder.</p>
@@ -123,7 +123,7 @@ Check the installed version and local deck access without paid requests or showi
       <details>
         <summary>What can my assistant or AI provider see?</summary>
         <p><strong>MCP</strong> shares the notes and images your assistant requests, even in read-only mode. Ask for counts when you don’t need card text. Local indexing keeps embeddings on your computer. The OpenRouter option sends note fronts, backs and text queries to the embedding provider.</p>
-        <p><strong>Desktop</strong> runs keyword-only and question ID searches locally. Tutor and AI search can send questions and card text to OpenRouter. Optional semantic search in 1.7.0 sends note fronts, backs and search queries for embedding. Review your estimate before building the local index.</p>
+        <p><strong>Desktop</strong> runs keyword-only and question ID searches locally. Tutor and AI search can send questions and card text to OpenRouter. Optional semantic search sends note fronts, backs and search queries for embedding. Review your estimate before building the local index.</p>
       </details>
       <details>
         <summary>Can either product change my cards?</summary>
@@ -161,7 +161,7 @@ Check the installed version and local deck access without paid requests or showi
         </div>
         <p class="pricing-note"><a href="https://openrouter.ai/docs/guides/routing/routers/free-router">Free Router</a> selects a free chat model per request. Rate limits apply. Optional semantic indexing and query embeddings still use credits.</p>
         <p class="pricing-note">Prices use Luna’s standard rate and OpenRouter’s listed Flash rates. Actual routes can cost more. Standard Luna cache writes cost $0.125 per million tokens. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/PRICING.md">Compare service tiers, long prompts and indexing costs</a>.</p>
-        <p class="pricing-note">Desktop 1.7.0 tracks cost and tokens separately for each chat and Ambient session. Longer chats, retries, billable reasoning and Deep search can add to the cost. Ambient can use credits even if you skip a card. Keyword-only searches and question ID lookups stay local.</p>
+        <p class="pricing-note">Desktop tracks cost and tokens separately for each chat and Ambient session. Longer chats, retries, billable reasoning and Deep search can add to the cost. Ambient can use credits even if you skip a card. Keyword-only searches and question ID lookups stay local.</p>
       </details>
     </section>
   </main>

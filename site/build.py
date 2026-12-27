@@ -84,12 +84,13 @@ def build(output: Path, releases: list) -> None:
             shutil.copy2(path, output / path.name)
     download = select_download(releases)
     version = tuple(map(int, download["version"].split("."))) if download else ()
-    if version >= (1, 7, 0):
+    if version >= (1, 7, 1):
         options = "This download includes the features below."
-    elif download:
-        options = f"These options require Desktop 1.7.0 or later. The current download is {download['version']}."
     else:
-        options = "These options require Desktop 1.7.0 or later."
+        options = f"The current download is {download['version']}. " if download else ""
+        if version < (1, 7, 0):
+            options += "These options require Desktop 1.7.0 or later. "
+        options += "One-card lookahead, reuse after Again and expanded drug profiles require Desktop 1.7.1."
     label = "Mac preview" if download and download["preview"] else "Mac"
     values = {
         "__MCP_VERSION__": (ROOT / "VERSION").read_text().strip(),

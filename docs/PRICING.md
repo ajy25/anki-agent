@@ -2,13 +2,13 @@
 
 [Mac setup](MAC_SETUP.md) · [Semantic search](MAC_SETUP.md#semantic-search) · [Ambient Tutor](MAC_SETUP.md#review-with-ambient-tutor)
 
-Anki Agent is free. Desktop 1.7.0 uses your OpenRouter account for AI features. Keyword-only searches and question ID lookups run locally. [Anki Agent MCP](MCP.md) uses your existing assistant, whose own fees may apply. During [MCP setup](MCP.md#optional-vector-search), choose local MiniLM with no embedding fees, OpenRouter with charges for indexing and text queries, or skip. Use `python3 install_mcp.py --index preview` to estimate the cost of pending notes.
+Anki Agent is free. Desktop uses your OpenRouter account for AI features. Keyword-only searches and question ID lookups run locally. [Anki Agent MCP](MCP.md) uses your existing assistant, whose own fees may apply. During [MCP setup](MCP.md#optional-vector-search), choose local MiniLM with no embedding fees, OpenRouter with charges for indexing and text queries, or skip. Use `python3 install_mcp.py --index preview` to estimate the cost of pending notes.
 
 ## What would a study session cost?
 
 At the standard **GPT-6 Luna** rate, one request with 10,000 uncached input tokens and 1,000 billed output tokens costs **$0.0015**. At that same size, 100 requests cost **$0.15** and 1,000 cost **$1.50**.
 
-A single question or card can involve several requests. Input includes instructions, relevant note excerpts, previous messages and tool results. Output can include billed reasoning. Deep search, follow-ups and retries can increase the total. **Ambient starts work when the question appears**, so a card you skip or never flip can still cost money.
+A single question or card can involve several requests. Input includes instructions, relevant note excerpts, previous messages and tool results. Output can include billed reasoning. Deep search, follow-ups and retries can increase the total. **Ambient can start work one card ahead**, so a card you skip or never flip can still cost money.
 
 ## Model rates
 
@@ -60,7 +60,7 @@ For a **single request over 272,000 input tokens**, OpenAI lists double the inpu
 | Counter | What it measures | When it resets |
 | --- | --- | --- |
 | Tutor toolbar | The current conversation, including model changes, deck lookups and follow-ups | **Clear chat** or clearing history on launch |
-| Ambient toolbar | Cards and follow-ups since **Start Ambient** | Each new session starts at zero. **Stop Ambient** restores the regular chat total. |
+| Ambient toolbar | Cards, predictions and follow-ups since **Start Ambient** | Each new session starts at zero. **Stop Ambient** restores the regular chat total. |
 | Semantic search panel | Embedding builds, updates and query embeddings for this profile and deck | Deleting the index clears its local usage history. **Turn off** keeps it. |
 
 The toolbar shows input and output tokens and estimated USD. It uses [OpenRouter’s reported cost](https://openrouter.ai/docs/cookbook/administration/usage-accounting) when available, including zero. Otherwise, it uses the standard model rates above and discounts reported cache reads. This fallback can miss cache writes, long prompts, service tiers and provider discounts. **≈** marks approximate token counts. Interrupted requests can leave incomplete totals. Check [OpenRouter Activity](https://openrouter.ai/activity) for your actual charges.
@@ -74,3 +74,5 @@ A query embedding used by Tutor can appear in both its session estimate and the 
 After a sync, **Refresh deck** or reopen the app. With **Update automatically** enabled, only new or changed text needs paid embedding. Review history, tag edits and moves within the same scope do not require new embeddings. Turn automatic updates off to review costs first. **Rebuild index** processes the entire index again.
 
 Ambient uses an indexed card’s vector locally for initial suggestions, then requires a deck search before composing the reply. With semantic search enabled, that query may incur an embedding charge. The search step, retrieved notes and roughly 150-word answer can increase chat costs and response time.
+
+**Prepare one card ahead** is enabled by default. Each question can trigger requests for both the displayed card and the predicted next card before you flip. A matching prediction is billed once. A skipped or incorrect prediction can still incur charges, including work done before cancellation. Clear the checkbox in **Tutor → Ambient** to wait for each question. Reusing a completed answer on Again or Undo adds no model or embedding charge.

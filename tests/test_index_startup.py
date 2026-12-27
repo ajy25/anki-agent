@@ -102,6 +102,13 @@ class IndexStartupTests(unittest.TestCase):
             self.assertEqual(ingest.ensure_built(force=True)["notes"], 2)
         self.assertEqual(ingest.ensure_built()["notes"], 1)
 
+    def test_failed_staging_open_keeps_working_index_and_leaves_no_files(self):
+        with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError), \
+                self.assertRaises(sqlite3.OperationalError):
+            ingest.build(self.path, self.db, "Study")
+        self.assertEqual(list(self.db.parent.glob("anki-index-*")), [])
+        self.assertEqual(self.read("SELECT count(*) FROM notes_fts"), [(1,)])
+
     def test_failed_rebuild_does_not_publish_partial_review_changes(self):
         original = self.read("SELECT * FROM meta")
         with self.writer:

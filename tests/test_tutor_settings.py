@@ -89,6 +89,15 @@ class TutorSettingsTests(unittest.TestCase):
         self.assertNotIn("**High yield**", first)
         self.assertIn("about 150 words", first)
         self.assertIn("First call search_deck", first)
+        self.assertIn("each drug named on [1]", first)
+        self.assertIn("even on a side-effect", first)
+        self.assertIn("beyond the tested detail", first)
+        self.assertIn("every drug on a multi-drug card", first)
+        self.assertIn("intended therapeutic effect", first)
+        for field in ("Indications", "Mechanism", "Adverse effects", "Contraindications or cautions"):
+            self.assertIn(f"**{field}**", first)
+        self.assertNotIn("drug profile", later)
+        self.assertNotIn("drug profile", regular)
         self.assertIn("one or more easily confused alternatives", first)
         self.assertIn("Verify each alternative", first)
         self.assertNotIn("two bullets", first)
@@ -101,6 +110,34 @@ class TutorSettingsTests(unittest.TestCase):
         self.assertEqual(later, llm.AMBIENT_SYSTEM)
         self.assertIn(llm.TUTOR_FIRST_TURN_FORMAT, regular)
         self.assertNotIn(llm.AMBIENT_FIRST_TURN_FORMAT, regular)
+
+    def test_drug_profiles_keep_the_review_source_and_deduplicate_search_hits(self):
+        card = {"guid": "card", "front": "Which anesthetic?", "back": "Etomidate"}
+        use = {"guid": "use", "front": "Etomidate indication", "back": "Use"}
+        action = {"guid": "action", "front": "Etomidate mechanism", "back": "Target"}
+        call = SimpleNamespace(id="find", function=SimpleNamespace(name="search_deck",
+                               arguments='{"query":"etomidate"}'))
+        answer = "**Etomidate** [1].\n- **Indications** — Use [2].\n- **Mechanism** — Target [3]."
+        create = Mock(side_effect=[
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[call]))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer, tool_calls=[]))]),
+        ])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(llm, "get_client", return_value=client), \
+                patch.object(llm.search, "drug_profile_notes", return_value=[use, action]) as profiles, \
+                patch.object(llm.search, "related_notes", return_value=[action, use]), \
+                patch.object(llm.search, "fast_search", return_value=[card, action]) as lookup:
+            _, sources, debug = llm.tutor_chat([{"role":"user", "content":"Which anesthetic? Etomidate"}],
+                                                review_note=card, deck="Study")
+        profiles.assert_called_once_with(card, "Study")
+        self.assertEqual(lookup.call_args.args[0], "etomidate")
+        self.assertEqual(lookup.call_args.kwargs["deck"], "Study")
+        question = create.call_args_list[0].kwargs["messages"][1]["content"]
+        self.assertEqual(question.count("(guid: use)"), 1)
+        self.assertEqual(question.count("(guid: action)"), 1)
+        self.assertEqual(debug["cited"], [1, 2, 3])
+        self.assertEqual([(s["ref"], s["guid"]) for s in sources],
+                         [("1", "card"), ("2", "use"), ("3", "action")])
 
     def test_grouped_comparison_sources_match_this_card_and_the_actual_alternative(self):
         related = [{"guid":"other", "front":"Unrelated", "back":"Other fact"},

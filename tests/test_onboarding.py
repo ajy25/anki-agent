@@ -55,6 +55,15 @@ class OnboardingTests(unittest.TestCase):
         return self.client.post("/api/setup/" + route, json=data, headers=self.headers,
                                 base_url="http://127.0.0.1")
 
+    def test_cache_maintenance_runs_after_deck_is_ready(self):
+        self.manager.config.update(deck_path=str(self.collection), deck_name="Study")
+        self.vault.key = "sk-or-example"
+        events = []
+        self.manager.on_ready = lambda: events.append("ready")
+        with patch("ankiagent.desktop.clean_stale_indexes", side_effect=events.append):
+            self.manager._prepare()
+        self.assertEqual(events, ["ready", self.store.root / "cache"])
+
     def test_fresh_launch_shows_setup_without_requiring_env_or_a_key(self):
         result = self.client.get("/", base_url="http://127.0.0.1")
         self.assertEqual(result.status_code, 200)

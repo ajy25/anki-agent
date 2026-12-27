@@ -2,6 +2,17 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
+## [1.7.1](https://github.com/ajy25/anki-agent/releases/tag/v1.7.1) — 2026-12-27
+
+### Anki Agent Desktop
+
+- Ambient Tutor starts preparing the current and likely next card together when the question appears. Each explanation stays hidden until you flip its card. **Prepare one card ahead** defaults on and remembers your choice. Skipped predictions can still cost credits.
+- Rating a card **Again** saves its completed explanation and citations in memory. **Hard** keeps them available until **Good**, **Easy**, the next Anki study day or quitting Desktop. Undo still has its own three-card history.
+- Ambient now looks up related pharmacology notes in the selected deck. Its default instructions cover each drug’s indications, mechanism, adverse effects and precautions, even on cards that test just one detail.
+- Desktop cleans up unused temporary files from interrupted search index builds. After a verified upgrade, the command-line installer keeps one rollback copy and removes older inactive copies it can verify.
+
+**Upgrading Ambient?** In **Tutor → Ambient**, choose **Update add-on…** if prompted, confirm in Anki and restart Anki. [Add-on 1.2](docs/MAC_SETUP.md#review-with-ambient-tutor) enables question-side preparation and same-day reuse after Again.
+
 ## [1.7.0](https://github.com/ajy25/anki-agent/releases/tag/v1.7.0) — 2026-12-26
 
 ### Anki Agent MCP

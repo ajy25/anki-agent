@@ -8,7 +8,7 @@ from aqt import gui_hooks, mw
 from aqt.qt import QLocalServer
 
 # A one-way local subscription. No HTTP port, commands, model credentials,
-# card text or review history. Never wait for Desktop on Anki's GUI thread.
+# card text or review log. Never wait for Desktop on Anki's GUI thread.
 _server = QLocalServer()
 _clients = set()
 _card = None
@@ -16,12 +16,42 @@ _review = None
 _phase = "idle"
 
 
-def _send(client):
-    event = {"phase": _phase}
-    if _card is not None:
-        event.update(review=_review, collection=mw.pm.collectionPath(),
-                     cid=_card.id, nid=_card.nid, ordinal=_card.ord,
-                     deck=mw.col.decks.name(_card.did))
+def _prediction():
+    # The scheduler's idempotent read includes the current card. Never advance it.
+    try:
+        cards = mw.col.sched.get_queued_cards(fetch_limit=2).cards
+        if len(cards) < 2 or cards[0].card.id != _card.id:
+            return None
+        card = cards[1].card
+        if card.id != _card.id:
+            return dict(cid=card.id, nid=card.note_id, ordinal=card.template_idx,
+                        deck=mw.col.decks.name(card.deck_id), reps=card.reps)
+    except Exception:
+        # Some schedulers and preview modes cannot expose a second card.
+        return None
+
+
+def _event(grade=None):
+    event = {"phase": _phase, "protocol": 3}
+    if _card is None:
+        return event
+    event.update(review=_review, collection=mw.pm.collectionPath(), cid=_card.id,
+                 nid=_card.nid, ordinal=_card.ord, deck=mw.col.decks.name(_card.did),
+                 reps=_card.reps)
+    try:
+        event["dayCutoff"] = mw.col.sched.day_cutoff
+    except Exception:
+        pass
+    if grade is not None:
+        event.update(phase="graded", grade=grade)
+    elif _phase == "question":
+        following = _prediction()
+        if following:
+            event["next"] = following
+    return event
+
+
+def _send(client, event):
     if client.bytesToWrite() > 65536:
         client.abort()
     else:
@@ -34,7 +64,19 @@ def _subscribe():
         _clients.add(client)
         client.disconnected.connect(lambda c=client: _clients.discard(c))
         client.disconnected.connect(client.deleteLater)
-        _send(client)
+        _send(client, _event())
+
+
+def _broadcast(grade=None):
+    if _clients:
+        event = _event(grade)
+        for client in tuple(_clients):
+            _send(client, event)
+
+
+def _graded(reviewer, card, ease):
+    if _card is not None and card.id == _card.id and ease in (1, 2, 3, 4):
+        _broadcast(ease)
 
 
 def _show(card, phase):
@@ -44,8 +86,7 @@ def _show(card, phase):
     if card is not _card:
         _review = secrets.token_hex(12) if card is not None else None
     _card, _phase = card, phase
-    for client in tuple(_clients):
-        _send(client)
+    _broadcast()
 
 
 def _start():
@@ -65,6 +106,7 @@ def _start():
         return
     gui_hooks.reviewer_did_show_question.append(lambda card: _show(card, "question"))
     gui_hooks.reviewer_did_show_answer.append(lambda card: _show(card, "answer"))
+    gui_hooks.reviewer_did_answer_card.append(_graded)
     gui_hooks.reviewer_will_end.append(lambda: _show(None, "idle"))
     gui_hooks.profile_will_close.append(lambda: _show(None, "idle"))
 

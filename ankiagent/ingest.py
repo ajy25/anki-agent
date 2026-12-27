@@ -15,12 +15,12 @@ import os
 import sqlite3
 import sys
 import time
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .index_cleanup import staged_index
 from .parse import anki_rows, html_to_text, iter_deck_notes, looks_like_anki_collection, read_collection
 
 
@@ -235,13 +235,8 @@ def build(
     signature = source_signature(deck_path)
     snapshot_at = datetime.now(timezone.utc).isoformat()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix="anki-index-", suffix=".db", dir=db_path.parent)
-    os.close(fd)
-    staging = Path(temporary)
-
     start = time.perf_counter()
-    con = sqlite3.connect(staging)
-    try:
+    with staged_index(db_path) as staging, closing(sqlite3.connect(staging)) as con:
         con.executescript(SCHEMA)
         cur = con.cursor()
 
@@ -356,15 +351,6 @@ def build(
         # Publish one complete file; a failed rebuild leaves the previous index.
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.execute("PRAGMA journal_mode=DELETE")
-    except Exception:
-        con.close()
-        staging.unlink(missing_ok=True)
-        raise
-    finally:
-        con.close()
-        for suffix in ("-wal", "-shm"):
-            Path(str(staging) + suffix).unlink(missing_ok=True)
-    os.replace(staging, db_path)
 
     elapsed = time.perf_counter() - start
     return {

@@ -2,7 +2,7 @@
 
 ## Upgrade without replacing your settings
 
-MCP 1.7.0 keeps the default tools and adds [optional vector search](MCP.md#optional-vector-search). During setup, use `python3 install_mcp.py --index preview` with the existing scope to check for a new or outdated index. Choose local MiniLM, OpenRouter or skip. A normal snapshot refresh leaves embeddings alone. For a Mac app upgrade alone, follow [Update the app](MAC_SETUP.md#update-the-app) or the [Desktop assistant guide](DESKTOP_INSTALL.md).
+Starting with 1.7.0, MCP includes the default tools and [optional vector search](MCP.md#optional-vector-search). During setup, use `python3 install_mcp.py --index preview` with the existing scope to check for a new or outdated index. Choose local MiniLM, OpenRouter or skip. A normal snapshot refresh leaves embeddings alone. For a Mac app upgrade alone, follow [Update the app](MAC_SETUP.md#update-the-app) or the [Desktop assistant guide](DESKTOP_INSTALL.md).
 
 Keep the existing server entry and its profile, scope, cache directory and interpreter. For a released update in a clean clone, run `git pull --ff-only` from that clone. Skip this step if the checkout already contains the update. A ZIP installation needs the new source in the same location. Review the access flags below before restarting the MCP client or server and starting a fresh chat. Ask it to list the tools and call `collection_status`. Check the profile scope, `native_workspace`, `collection_writes` and `source_changed`. If the index is stale, request a refresh.
 

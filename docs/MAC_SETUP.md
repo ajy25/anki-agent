@@ -2,7 +2,7 @@
 
 [Project home](../README.md) · [Install with an assistant](DESKTOP_INSTALL.md#prompt-for-the-user-to-copy) · [Models and pricing](PRICING.md)
 
-This guide covers **Desktop 1.7.0**. Check the [published Mac version](https://ajy25.github.io/anki-agent/#download) if a control is missing. For a first install, sync Anki, install the Mac app, then enter your OpenRouter key and choose a deck. You can skip both optional features and start studying right away.
+This guide covers **Desktop 1.7.1**. Check the [published Mac version](https://ajy25.github.io/anki-agent/#download) if a control is missing. For a first install, sync Anki, install the Mac app, then enter your OpenRouter key and choose a deck. You can skip both optional features and start studying right away.
 
 ## 1. Sync your Anki deck
 
@@ -42,7 +42,7 @@ The preview is not notarized by Apple. If you downloaded it from this repository
 2. Paste the key starting with `sk-or-` into the **OpenRouter API key** field. Anki Agent checks it when you save. You can also click **Test** to check the key without sending cards or using credits.
 3. Select a profile and deck as described below. **Save & open deck** saves your key privately on this Mac. On later visits, leave the key blank to keep it.
 
-Desktop 1.7.0 uses OpenRouter for all AI features. If you previously used only Groq, enter an OpenRouter key once. Your profile and deck selections carry over. OpenRouter credits are needed for paid models. A successful key check confirms authentication only.
+Desktop uses OpenRouter for all AI features. If you previously used only Groq, enter an OpenRouter key once. Your profile and deck selections carry over. OpenRouter credits are needed for paid models. A successful key check confirms authentication only.
 
 ## 4. Choose your cards
 
@@ -108,13 +108,19 @@ Ambient is off by default. You can set it up at any time. The installer is inclu
 
 1. Choose **Tutor → Ambient** if the setup window isn’t already open. Click **Install in Anki…** and confirm the installation in Anki. You can choose **Not now** to return to Tutor. If the app already says **Connected to Anki**, skip to step 3.
 2. Keep Anki Agent open. Quit **Anki** with **Command-Q**, then click **Open Anki** and select your profile. Anki Agent checks the connection automatically.
-3. When you see **Connected to Anki**, check the deck and model, then click **Start Ambient**. Review cards in the Anki profile and deck you selected. A subdeck selected in Search also limits which cards get explanations.
-4. Tutor starts preparing an explanation when the question appears. Press **Space** or click **Show Answer** in Anki to see the explanation and citations. If the reply is still loading, you’ll see it as it arrives. You can ask follow-ups until you advance.
+3. When you see **Connected to Anki**, check your deck, model and **Prepare one card ahead** setting. Click **Start Ambient**. A subdeck selected in Search also limits which cards get explanations.
+4. Press **Space** or click **Show Answer** in Anki to see the explanation and citations. If the reply is still loading, you’ll see it as it arrives. You can ask follow-ups until you advance.
 5. Click **Stop Ambient** to return to your usual chat and draft. Switching to Search or hiding the window with the app shortcut also ends the session.
 
-**Undo in Anki.** Ambient keeps up to three previous completed explanations and their citations in memory. If you return to the same card, the explanation stays hidden until you flip. Reusing it adds no tokens or cost. Follow-up exchanges stay with the original conversation. Interrupted replies, changed card text, a different model or effort, and new Ambient instructions require a fresh explanation. Stopping Ambient clears the cache.
+**Upgrading the add-on.** Use version 1.2 of the bundled add-on to start lookahead on the question side. If Desktop shows **Add-on update available**, choose **Update add-on…**, confirm in Anki and restart Anki. Older add-ons still support basic Ambient review.
 
-For a new explanation, Tutor sends indexed card text through OpenRouter to your selected provider as the question appears. Each card can use API credits, including cards you skip. Ambient conversations stay out of saved chat history. The add-on only reports review events locally and cannot grade or edit cards.
+**Prepare one card ahead** is on by default. When Anki shows a question, Tutor starts preparing that card and the likely next card in parallel. Flipping reveals only the current explanation. On the next question, Tutor reuses the matching reply or its in-progress request and starts preparing one more card. If Anki changes the order, Tutor discards the prediction. To wait until each question appears, clear the checkbox before starting Ambient. Desktop remembers your choice.
+
+**Again.** Rating a card Again keeps its completed explanation and citations in memory, even if you review many other cards or stop and restart Ambient. Hard keeps it available. Good, Easy, the next Anki study day or quitting Desktop clears it. This works with lookahead on or off.
+
+**Undo in Anki.** A separate in-memory cache holds the last three completed explanations until you stop Ambient. Both caches reuse only the initial response and keep it hidden until you flip. A matching reply costs no extra tokens. Changes to the indexed text, deck, model, reasoning effort or Ambient instructions require a new explanation.
+
+For each new explanation, Tutor sends indexed card text through OpenRouter to your selected provider. A skipped card or discarded prediction can still use credits. Ambient conversations stay out of saved chat history. The add-on reports review events locally and cannot grade or edit cards.
 
 If Anki doesn’t show the installation prompt, expand **Having trouble connecting?** and click **Show add-on in Finder**. In Anki, choose **Tools → Add-ons → Install from file** and select **AnkiAgentAmbient.ankiaddon**. If **Anki Agent Ambient Tutor** is already listed, make sure it’s enabled and restart Anki.
 
@@ -122,7 +128,10 @@ After adding or editing notes, use **Search → Refresh deck** to update the tex
 
 ## Customize Tutor and track usage
 
-Ambient aims for about 150 words per card. It starts with the answer and why it fits. On most cards, the main section covers **Pharmacology** or **Pathology**, whichever best explains the tested fact. Even a receptor or lab finding can lead into a clinical explanation. Follow-ups stay conversational.
+Ambient starts with the answer and a short explanation. It aims for about 150 words and can go longer when a card names several drugs. Follow-ups stay conversational.
+
+- **Pharmacology** gives each drug on the reviewed card a separate profile. Even if the card asks about one adverse effect, the profile covers the main indications, why clinicians choose it, how it produces its intended effect, signature toxicities and key precautions. A card that names only a class gets a class profile.
+- **Pathology** covers where and why a disease occurs, how it produces the key findings, the workup and the usual first treatment.
 
 Ambient searches your selected deck before each new explanation. **Tell them apart** can compare the reviewed concept with several alternatives when each adds a useful distinction. The first bullet cites the reviewed note `[1]`. Each alternative gets a short clue and a citation to another note found during that turn. Desktop drops alternatives without a valid reference and hides the section if none remain. Click each citation to check what the note says.
 
@@ -137,7 +146,7 @@ After you flip a card, **Show prompt** reveals the text that was sent for that c
 The toolbar shows estimated cost in US dollars, input tokens (**in**) and output tokens (**out**).
 
 - **Tutor** keeps a running total for the chat, even when you switch models. **Clear chat** resets it. If you keep chat history between launches, the total is saved with the chat.
-- **Ambient Tutor** starts at zero each time you click **Start Ambient**. The total includes every card and follow-up until **Stop Ambient** restores the regular chat and its total.
+- **Ambient Tutor** starts at zero each time you click **Start Ambient**. The total includes new explanations, predictions and follow-ups until **Stop Ambient** restores the regular chat and its total.
 - The app counts model calls for deck lookups, answers and retries. It uses the provider’s reported cost when available and otherwise estimates from model rates. **≈** marks approximate token counts while streaming or when final counts are missing. Interrupted replies may cost more or less than shown. See [how costs are calculated](PRICING.md#what-the-counters-include) and check [OpenRouter Activity](https://openrouter.ai/activity) for billing.
 
 ## Find cards with Search
@@ -166,6 +175,14 @@ Expand **How do the search options differ?** below the search box for a reminder
 ## Update the app
 
 Quit Anki Agent, download the new `.dmg`, and drag the app into Applications. Choose **Replace**, then reopen it. Your keys, settings and indexes are kept separately and survive replacement. If automatic semantic updates are enabled, reopening can incur embedding charges for changes since your last refresh. macOS may ask you to approve the updated preview again.
+
+If you use Ambient, open **Tutor → Ambient** and [update the add-on](#review-with-ambient-tutor) if prompted. Search and regular Tutor work without it.
+
+### Automatic cleanup
+
+When preparing your deck, Desktop checks for temporary search index files left by interrupted builds. It removes files only after at least 30 minutes of inactivity and a check that they are closed. Your working search index, semantic index and Anki collection stay in place.
+
+After a successful [Terminal upgrade](DESKTOP_INSTALL.md#2-install-from-terminal), the installer keeps the previous app for rollback and removes older verified, inactive copies it created in the same folder. Manual copies and collection backups stay in place.
 
 ## Troubleshooting
 

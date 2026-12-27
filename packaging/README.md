@@ -4,7 +4,7 @@ This page is for maintainers. For installation, see [Mac setup](../docs/MAC_SETU
 
 ## Release preparation
 
-The source version is **1.7.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
+The source version is **1.7.1**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
 
 Use [Mac release draft](../docs/CI_CD.md#prepare-a-release) on `main` with the version from `VERSION` prefixed by `v`. The workflow builds from the selected commit with pinned packages. Keep locally built previews separate. The Apple silicon preview has an ad-hoc signature and lacks Apple notarization.
 
@@ -13,6 +13,8 @@ Before publishing, verify the draft contains the matching DMG, ZIP and manifest.
 Check both first-run paths with a test profile. Leave **Set up Ambient Tutor next** unchecked and verify Search and Tutor work without an add-on or an installation prompt. Then choose **Tutor → Ambient**. Verify that **Not now** returns to Tutor. Install through Anki, restart Anki, and check that **Connected to Anki** appears automatically. After **Start Ambient**, verify that the first explanation stays hidden until you flip the matching card. Repeat with the checkbox selected during a fresh setup and verify the app opens the guide without starting a session.
 
 Also test an upgrade from the previous release with a saved key, profile and deck. Verify the version and local search without starting a paid session. Check the toolbar resets for a new chat and a new Ambient session using a test account.
+
+For an Ambient upgrade, check the prompt to update the add-on to 1.2. With a test profile and mocked replies, confirm that showing a question starts work on at most one future card. Each reply should stay hidden until its own flip. Turn off **Prepare one card ahead** and verify that the preference survives a restart. Check that **Again** reuses a completed explanation and **Good** clears it.
 
 After publishing, refresh the [website](../docs/WEBSITE.md) and check the public download while signed out.
 

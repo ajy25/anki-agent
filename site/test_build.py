@@ -128,17 +128,26 @@ class SiteBuildTests(unittest.TestCase):
         self.assertIn("docs/DESKTOP_INSTALL.md", (site.ROOT / "AGENTS.md").read_text())
 
     def test_optional_features_follow_the_published_download(self):
-        for releases, available in (([], False), ([release("1.6.1"), release("1.7.0", draft=True)], False),
-                                    ([release("1.7.0", prerelease=True)], True), ([release("1.10.0")], True)):
+        for releases, base, lookahead in (
+            ([], False, False),
+            ([release("1.6.1"), release("1.7.0", draft=True)], False, False),
+            ([release("1.7.0", prerelease=True), release("1.7.1", draft=True)], True, False),
+            ([release("1.7.1", prerelease=True)], True, True),
+            ([release("1.10.0")], True, True),
+        ):
             with self.subTest(releases=releases), tempfile.TemporaryDirectory() as temporary:
                 site.build(Path(temporary), releases)
                 page = (Path(temporary) / "index.html").read_text()
-                self.assertEqual("This download includes the features" in page, available)
-                self.assertEqual("These options require Desktop 1.7.0" in page, not available)
+                self.assertEqual("This download includes the features" in page, lookahead)
+                self.assertEqual("These options require Desktop 1.7.0" in page, not base)
+                self.assertEqual("require Desktop 1.7.1" in page, not lookahead)
+                if base and not lookahead:
+                    self.assertIn("/releases/download/v1.7.0/", page)
+                    self.assertNotIn("/releases/download/v1.7.1/", page)
 
     def test_published_setup_matches_the_review_and_startup_guides(self):
         with tempfile.TemporaryDirectory() as temporary:
-            site.build(Path(temporary), [release("1.7.0", prerelease=True)])
+            site.build(Path(temporary), [release("1.7.1", prerelease=True)])
             page = (Path(temporary) / "index.html").read_text()
             self.assertIn('id="startup"', page)
             for text in (page, (site.ROOT / "README.md").read_text(),

@@ -24,7 +24,7 @@ def addon_package() -> bytes:
     with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
         bundle.writestr("manifest.json", json.dumps({
             "name": "Anki Agent Ambient Tutor", "package": ADDON_ID,
-            "human_version": "1.0",
+            "human_version": "1.2",
         }))
         bundle.write(Path(__file__).with_name("ambient_addon.py"), "__init__.py")
     return archive.getvalue()
@@ -65,23 +65,50 @@ def review_note(cid, deck: str, text: str):
     return search.get_note(row["guid"])
 
 
-def review_event(event: dict, deck: str) -> dict:
-    phase = event["phase"]
-    if phase == "idle":
-        return {"phase": "idle"}
-    if phase not in ("question", "answer") or not event["review"]:
-        raise ValueError("Unexpected reviewer event")
-    if Path(event["collection"]).resolve() != ingest.DECK_PATH.resolve():
-        return {"phase": "profile"}
+def _review_card(event, deck):
     if not inside(event["deck"], ingest.DECK_NAME or "") or not inside(event["deck"], deck):
         return {"phase": "outside"}
     row = _indexed_card(event["cid"], deck)
     if not row or row["nid"] != event["nid"] or row["ordinal"] != event["ordinal"]:
         return {"phase": "missing"}
-    text = _card_text(row)
-    if not text:
+    card = {"cardId": str(event["cid"])}
+    if type(event.get("reps")) is int:
+        card["reps"] = event["reps"]
+    if event.get("phase") == "graded":
+        return card
+    card["text"] = _card_text(row)
+    if not card["text"]:
         return {"phase": "empty"}
-    return {"phase": phase, "review": event["review"], "text": text, "cardId": str(event["cid"])}
+    return card
+
+
+def review_event(event: dict, deck: str, *, lookahead=True) -> dict:
+    phase = event["phase"]
+    if phase == "idle":
+        return {"phase": "idle"}
+    if phase not in ("question", "answer", "graded") or not event["review"]:
+        raise ValueError("Unexpected reviewer event")
+    if Path(event["collection"]).resolve() != ingest.DECK_PATH.resolve():
+        return {"phase": "profile"}
+    card = _review_card(event, deck)
+    if "phase" in card:
+        return card
+    card.update(phase=phase, review=event["review"])
+    if type(event.get("dayCutoff")) is int:
+        card["dayCutoff"] = event["dayCutoff"]
+    if phase == "graded":
+        if type(event.get("grade")) is not int or event["grade"] not in (1, 2, 3, 4):
+            raise ValueError("Unexpected grade")
+        card["grade"] = event["grade"]
+    if lookahead and phase == "question" and isinstance(event.get("next"), dict):
+        # A bad prediction must not block the current card.
+        try:
+            candidate = _review_card(event["next"], deck)
+            if candidate.get("text") and candidate["cardId"] != card["cardId"]:
+                card["next"] = candidate
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            pass
+    return card
 
 
 def _events(connection):
@@ -132,13 +159,13 @@ def setup_status() -> str:
             with connection.makefile("rb") as stream:
                 event = json.loads(stream.readline(65536))
             if isinstance(event, dict) and event.get("phase") in ("idle", "question", "answer"):
-                return "connected"
+                return "connected" if event.get("protocol") == 3 else "legacy"
     except (OSError, ValueError):
         pass
     return "installed" if (addon / "__init__.py").is_file() else "missing"
 
 
-def review_stream(deck: str, ready=None):
+def review_stream(deck: str, ready=None, *, lookahead=True):
     """EventSource reconnects after Anki restarts. Never replay a stored card."""
     yield "retry: 2000\n\n"
     if not _supported():
@@ -155,7 +182,7 @@ def review_stream(deck: str, ready=None):
                 if event is None:
                     yield ": keepalive\n\n"
                 else:
-                    yield f"data: {json.dumps(review_event(event, deck))}\n\n"
+                    yield f"data: {json.dumps(review_event(event, deck, lookahead=lookahead))}\n\n"
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         pass
     yield 'data: {"phase":"disconnected"}\n\n'

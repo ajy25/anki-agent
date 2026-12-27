@@ -589,7 +589,8 @@ def ambient_events():
     origin = request.headers.get("Origin")
     if origin and origin != request.host_url.rstrip("/"):
         abort(403)
-    stream = ambient.review_stream(request.args.get("deck", ""), request.environ.get("ankiagent.ready"))
+    stream = ambient.review_stream(request.args.get("deck", ""), request.environ.get("ankiagent.ready"),
+                                   lookahead=request.args.get("lookahead") == "1")
     return Response(stream, mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 

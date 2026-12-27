@@ -61,7 +61,7 @@ From the repository folder, run `python3 install_desktop.py` and choose where to
 2. Open Anki Agent. In **Setup**, enter your OpenRouter key, choose your profile and deck, then click **Save & open deck**. A parent deck includes subdecks.
 3. Try **Search** or ask **Tutor** your first question. Both work without an add-on or semantic index.
 
-### Study with Desktop 1.7.0
+### Study with Desktop 1.7.1
 
 Tutor searches your selected deck before every answer, including follow-ups. **GPT-6 Luna** is the default. Choose **DeepSeek V4.1 Flash 1214** or **Tencent Hy4.1 Flash** for a lower listed token price. The [Effort menu](docs/PRICING.md#reasoning-effort) remembers your choice for each model.
 
@@ -74,15 +74,19 @@ The first launch builds a local search index. After ordinary reviews, Desktop re
 You can skip both options during Setup and add either later. Check the [download page](https://ajy25.github.io/anki-agent/#download) for the published version.
 
 - **[Semantic search](docs/MAC_SETUP.md#semantic-search)** finds related notes even when the wording differs. **Set up semantic search** shows a local estimate. **Build index** sends the selected deck’s note fronts and backs to OpenRouter. Vectors stay on your Mac. By default, refreshing after a sync embeds only new or changed text.
-- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** prepares an explanation when a new question appears and reveals it when you flip the card. Undo can restore the last three completed explanations without a new model request. Choose **Set up Ambient Tutor next** or **Tutor → Ambient** to install the bundled add-on through Anki. Click **Start Ambient** when you’re ready. You can [customize each mode’s instructions](docs/MAC_SETUP.md#customize-tutor-and-track-usage) separately.
+- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** reveals each explanation when you flip the matching card. Choose **Tutor → Ambient** to install or update the bundled add-on to version 1.2. Confirm in Anki, restart Anki and click **Start Ambient** when you’re ready.
 
-Ambient searches the deck before each new explanation. It aims for about 150 words, usually with a **Pharmacology** or **Pathology** section. **Tell them apart** can compare the reviewed concept with several similar ones, each with a distinguishing clue and a citation you can open. The last line shows the reviewed note’s AnKing yield tier when tagged.
+**Prepare one card ahead** is on by default in Ambient. As soon as a question appears, Tutor prepares that card and the likely next one in parallel. Clear the checkbox before starting to avoid requests for predicted cards, which can cost credits even if skipped.
+
+After **Again**, Desktop can reuse the explanation and citations until **Good**, **Easy**, the next Anki study day or quitting Desktop. **Undo** can restore the last three explanations. You can [customize each mode’s instructions](docs/MAC_SETUP.md#customize-tutor-and-track-usage) separately.
+
+Ambient searches the deck before each new explanation. It aims for about 150 words and can go longer to cover several drugs. **Pharmacology** covers each drug’s main indications, mechanism, adverse effects and precautions, even when the card tests just one detail. **Pathology** covers the disease, workup and treatment. **Tell them apart** compares similar concepts with a distinguishing clue and citation for each. The last line shows the reviewed note’s AnKing yield tier when tagged.
 
 ### What does Desktop cost?
 
 The app is free. **GPT-6 Luna** standard pricing is **$0.10 per million input tokens, $0.01 per million cached input tokens and $0.50 per million output tokens**. One request with 10,000 uncached input and 1,000 billed output tokens costs about **$0.0015**. One card can use multiple requests. See [model rates, cache writes and indexing costs](docs/PRICING.md) for details and sources.
 
-Desktop 1.7.0 tracks estimated cost and tokens per chat and Ambient session. Keyword-only and question ID lookups stay local. Tutor and AI search can send questions and card excerpts to OpenRouter. To move cards or undo a move, sync and quit Anki first. Desktop backs up your collection before writing.
+Desktop tracks estimated cost and tokens per chat and Ambient session. Keyword-only and question ID lookups stay local. Tutor and AI search can send questions and card excerpts to OpenRouter. To move cards or undo a move, sync and quit Anki first. Desktop backs up your collection before writing.
 
 [Mac setup and troubleshooting](docs/MAC_SETUP.md) · [Search guide](docs/SEARCH.md) · [Models and pricing](docs/PRICING.md)
 

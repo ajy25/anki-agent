@@ -14,7 +14,7 @@ All search modes require every tag you select in the sidebar. Selecting **High Y
 
 These options find cards. For an explanation that cites your cards, use **Tutor**.
 
-## Find similar concepts in Desktop 1.7.0
+## Find similar concepts in Desktop
 
 Open **Semantic search** to review your deck and [build the optional index](MAC_SETUP.md#semantic-search). **Include similar notes** combines keyword results with conceptual matches. Desktop gives greater weight to matches in front and back text than mentions in tags or extra fields. It combines the keyword and vector rankings before paginating, so each note appears once. **Similar meaning** identifies a match from the semantic index alone. **Keyword + meaning** means both methods found it.
 

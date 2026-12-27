@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import platform
 import plistlib
@@ -21,6 +22,7 @@ REPOSITORY = "ajy25/anki-agent"
 APP = "Anki Agent.app"
 BUNDLE_ID = "org.ankiagent.desktop"
 VERSION = re.compile(r"\d+\.\d+\.\d+")
+ROLLBACK = re.compile(r"\.ankiagent-backup-(\d+\.\d+\.\d+)-[a-z0-9_]{8}")
 
 
 def check_mac():
@@ -118,9 +120,11 @@ def bundle_version(app: Path):
         raise ValueError(f"Expected a regular app bundle at {app}.")
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
+    if not isinstance(info, dict):
+        raise ValueError(f"Unrecognized app at {app}.")
     version = info.get("CFBundleShortVersionString", "")
     if (info.get("CFBundleIdentifier") != BUNDLE_ID or info.get("CFBundleExecutable") != "Anki Agent"
-            or not VERSION.fullmatch(version)):
+            or not isinstance(version, str) or not VERSION.fullmatch(version)):
         raise ValueError(f"Unrecognized app at {app}.")
     return version
 
@@ -166,6 +170,40 @@ def existing_build(app: Path, replace: bool):
     return InstalledBuild(version, info.st_dev, info.st_ino, build_identity(app))
 
 
+def prune_rollbacks(folder: Path, version: str, keep: Path | None):
+    """Run only after verification. Preserve the last rollback on identical installs."""
+    try:
+        candidates = sorted(
+            (p for p in folder.iterdir() if ROLLBACK.fullmatch(p.name) and p / APP != keep),
+            key=lambda p: p.lstat().st_mtime_ns, reverse=True)
+    except OSError as error:
+        print(f"Could not check old app copies. {error}", file=sys.stderr)
+        return
+    for wrapper in candidates:
+        app = wrapper / APP
+        old = ROLLBACK.fullmatch(wrapper.name)[1]
+        try:
+            info = wrapper.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                    or tuple(map(int, old.split("."))) > tuple(map(int, version.split(".")))
+                    or list(wrapper.iterdir()) != [app] or app.is_symlink()
+                    or list(app.iterdir()) != [app / "Contents"]):
+                continue
+            verify_app(app, old, False)
+            if keep is None:
+                keep = app
+                continue
+            # AppKit checked for normal launches. Also protect a binary run from Terminal.
+            busy = subprocess.run(["/usr/sbin/lsof", "-nP", "-t", "--", str(app / "Contents/MacOS/Anki Agent")],
+                                  capture_output=True, timeout=5)
+            if busy.returncode != 1 or busy.stdout or busy.stderr or wrapper.lstat() != info:
+                continue
+            shutil.rmtree(app)
+            wrapper.rmdir()
+        except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError) as error:
+            print(f"Skipped old app copy at {wrapper}. {error}", file=sys.stderr)
+
+
 def install(folder: Path, *, archive=None, requested=None, replace=False):
     folder = folder.expanduser().resolve()
     if folder.suffix.lower() == ".app":
@@ -195,6 +233,7 @@ def install(folder: Path, *, archive=None, requested=None, replace=False):
         if previous:
             if previous.identity == build_identity(new):
                 verify_app(target, version, notarized)
+                prune_rollbacks(folder, version, keep=None)
                 print(f"Verified the same Anki Agent {version} build already installed at {target}.")
                 return target
             backup = Path(tempfile.mkdtemp(prefix=f".ankiagent-backup-{previous.version}-", dir=folder)) / APP
@@ -210,7 +249,13 @@ def install(folder: Path, *, archive=None, requested=None, replace=False):
             if backup and backup.exists() and not target.exists():
                 backup.rename(target)
                 print("Restored the previous app.", file=sys.stderr)
+                try:
+                    backup.parent.rmdir()
+                except OSError:
+                    pass
             raise
+    if backup:
+        prune_rollbacks(folder, version, keep=backup)
     kind = "notarized" if notarized else "preview, not notarized"
     print(f"Verified Anki Agent {version} ({kind}) at {target}")
     print("Open the app to continue setup. No changes were made to Anki or MCP.")
@@ -220,13 +265,13 @@ def install(folder: Path, *, archive=None, requested=None, replace=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--destination", type=Path, metavar="FOLDER", help="Install here. Omit to choose in Terminal.")
-    parser.add_argument("--version", help="Exact published version, e.g. 1.7.0. Defaults to the newest Mac release.")
+    parser.add_argument("--version", help="Exact published version, e.g. 1.7.1. Defaults to the newest Mac release.")
     parser.add_argument("--archive", type=Path, metavar="ZIP", help="Use a local app ZIP and matching JSON instead of GitHub.")
-    parser.add_argument("--replace", action="store_true", help="Upgrade a closed copy, keeping a rollback copy.")
+    parser.add_argument("--replace", action="store_true", help="Upgrade a closed app and keep its latest rollback copy.")
     args = parser.parse_args()
     version = args.version.removeprefix("v") if args.version else None
     if version is not None and not VERSION.fullmatch(version):
-        parser.error("Expected a version such as 1.7.0.")
+        parser.error("Expected a version such as 1.7.1.")
     try:
         check_mac()
         folder = args.destination

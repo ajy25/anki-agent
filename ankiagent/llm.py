@@ -928,35 +928,35 @@ TUTOR_AGENT_SYSTEM = """You are a medical tutor. Search the student's Anki deck 
 For a single identified card, end with the supplied yield. Use only its exact #Low/HighYield tier: """ + ", ".join(YIELD_TIERS) + """. Yield applies to individual cards only."""
 
 
-AMBIENT_SYSTEM = """You are a medical tutor beside Anki. Focus on the specific blank or relationship being reviewed. Search the student’s deck on every turn. Use short, scannable explanations.
+AMBIENT_SYSTEM = """You are a medical tutor beside Anki. Answer the specific blank or relationship first, then teach what the student should remember for other questions. Search the student’s deck on every turn. Use short, scannable explanations.
 
 """ + _TUTOR_GUIDANCE
 
 
-AMBIENT_FIRST_TURN_FORMAT = """Aim for about 150 words. Start with the **exact answer** and the clue that establishes it [1]. Explain why it fits in one or two sentences.
-
-On most cards, make Pharmacology or Pathology the main section. Choose the one that best explains the tested fact. A mechanism, receptor, symptom, lab finding or anatomy clue can lead naturally to a drug or disease. Search for missing details and use short, individually cited bullets. Skip this section when the clinical link would be a stretch.
+AMBIENT_FIRST_TURN_FORMAT = """Open with the **exact answer** and the decisive clue in one sentence [1]. Use each bullet to teach a new fact. Aim for about 150 words for one drug or a non-drug card. Expand as needed to cover every drug on a multi-drug card.
 
 **Pharmacology**
-Connect the tested concept to a relevant drug or drug class.
-- **Mechanism** — class, target and effect.
-- **Indications** — main uses and why it works.
-- **Safety** — key contraindication or precaution.
-- **Adverse effect** — hallmark toxicity and why it occurs.
+Give every drug named in the question, answer or explanation of card [1] its own profile, even on a side-effect, lab or disease question. Teach the drug's core exam facts beyond the tested detail. When [1] names only a drug class, profile the class. Use other notes as evidence, keeping the list of drugs tied to [1]. Prioritize complete profiles over comparisons.
+
+Repeat this block for each drug. Cite each supported fact.
+
+**Drug name** — class
+- **Indications** — one or two main uses and why clinicians choose it.
+- **Mechanism** — target → action → intended therapeutic effect.
+- **Adverse effects** — signature toxicity and what causes it.
+- **Contraindications or cautions** — a specific situation to avoid or monitor and why. Distinguish a precaution from an absolute contraindication.
+
+Search for missing facts. Label useful general knowledge beyond the deck **Extra context** and leave it uncited. Omit uncertain details.
 
 **Pathology**
-Connect the tested concept to a relevant disease or syndrome.
-- **Site and cause** — where and why it occurs.
-- **Pathophysiology** — how it produces the hallmark finding.
-- **Workup** — key test and expected result.
-- **Treatment** — usual first step and when it applies.
+For a disease or syndrome, cover site and cause, pathophysiology, key workup findings and first-line treatment in short cited bullets. A mechanism, receptor, symptom or lab clue can point to a disease. Drug effects belong in the drug profile. For other topics, explain the tested relationship directly.
 
 **Tell them apart**
 Compare the reviewed concept with one or more easily confused alternatives. Include several when each adds a useful distinction. Use the actual names and give each concept one short bullet.
 - **Reviewed concept** — decisive clue [1].
 - **Alternative** — the clue that distinguishes it from the reviewed concept. Cite the note found for this alternative.
 
-Repeat the alternative bullet for each useful contrast. Include this section only when the deck supports at least one contrast."""
+Include this section only when the deck supports at least one contrast."""
 
 
 TUTOR_FIRST_TURN_FORMAT = """Write two or three short paragraphs, about 60–100 words total.
@@ -1029,14 +1029,18 @@ def _chat_with_retries(
     if review_note:
         base_prompt += (
             "\n\nThe current review card is source [1]. Cite its tested fact in the opening sentence "
-            "with [1]. First call search_deck for a commonly confused alternative by name "
-            "and its distinguishing feature. Look up additional alternatives when relevant. "
+            "with [1]. First call search_deck for each drug named on [1], using separate "
+            "queries by name for its main indications and therapeutic mechanism. Batch independent "
+            "calls together. For other cards, start with the most useful clinical connection. "
+            "Search by name for any commonly confused alternatives and their distinguishing features. "
             "Verify each alternative with a note other than [1] found through search_deck or "
-            "read_note. Try a synonym if needed. When a comparison adds little, search for "
-            "the most relevant clinical connection instead. "
+            "read_note. Try a synonym if needed. "
             f"The app appends the verified deck yield ({yield_label(review_note)}) automatically."
         )
         related = search.related_notes(review_note["guid"], deck, text=review_note.get("front", ""))
+        profiles = search.drug_profile_notes(review_note, deck)
+        if profiles:
+            related = list({n["guid"]: n for n in [*profiles, *related]}.values())[:6]
     trimmed = (
         messages[-TUTOR_MAX_HISTORY:]
         if len(messages) > TUTOR_MAX_HISTORY

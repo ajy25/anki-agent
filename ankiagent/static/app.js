@@ -126,8 +126,12 @@ function bindModelPicker() {
     }
   } catch { /* Model selection still works when storage is unavailable. */ }
   setModel(modelSelect.value);
-  modelSelect.addEventListener("change", () => setModel(modelSelect.value));
+  modelSelect.addEventListener("change", () => {
+    cancelLookahead();
+    setModel(modelSelect.value);
+  });
   $("#effort-select").addEventListener("change", () => {
+    cancelLookahead();
     state.effort = $("#effort-select").value;
     try { localStorage.setItem("ankiagent.effort." + state.model, state.effort); } catch { /* optional */ }
   });
@@ -1651,6 +1655,12 @@ function renderTutor() {
           <p class="muted" id="ambient-install-status" role="status" hidden></p>
           <div id="ambient-session" hidden>
             <p id="ambient-scope"></p>
+            <div id="ambient-preview-options">
+              <label><input type="checkbox" id="ambient-lookahead" checked>
+                Prepare one card ahead</label>
+              <p class="muted">When the question appears, Tutor also sends the likely next card to your model. It can use credits even if the order changes.</p>
+              <p class="muted">With either setting, <strong>Again</strong> keeps the explanation in memory until Good, Easy, the next Anki day or you quit Desktop.</p>
+            </div>
             <p class="muted">Starting sends card text to your selected provider automatically.
               <span id="ambient-cost-note"></span> Ambient chats stay out of saved history.
               Click Stop Ambient to end the session.</p>
@@ -1731,6 +1741,11 @@ function renderTutor() {
 // normal chat and draft aside so neither is sent to the model or overwritten.
 let ambient = null;
 const AMBIENT_UNDO_LIMIT = 3;
+const LOOKAHEAD_KEY = "ankiagent.ambientLookahead";
+// Keep only completed first replies in memory, outside persisted chat history.
+const againCards = new Map();
+let againDay = null;
+let rolloverTimer;
 
 function addUsage(previous, current) {
   const number = n => Number.isFinite(n) && n >= 0 ? n : 0;
@@ -1746,7 +1761,11 @@ function addUsage(previous, current) {
 function renderTutorUsage() {
   const display = $("#tutor-usage");
   if (!display) return;
-  const usage = (ambient || state).tutorUsage;
+  let usage = (ambient || state).tutorUsage;
+  // A follow-up and the next explanation may stream at the same time.
+  for (const turn of ambient?.pending || []) {
+    if (turn.usage) usage = addUsage(usage, turn.usage);
+  }
   const cost = usage?.cost_usd || 0;
   const amount = cost > 0 && cost < .0001 ? "<$0.0001" : "$" + cost.toFixed(cost < 1 ? 4 : 2);
   const input = (usage?.input_tokens || 0).toLocaleString("en-US");
@@ -1762,15 +1781,17 @@ function renderTutorUsage() {
 
 function updateAmbientActions(status) {
   const api = window.pywebview?.api;
-  const missing = status === "missing" || status === "confirm";
-  const ready = status === "connected";
+  const missing = status === "missing" || status === "confirm" || status === "legacy";
+  const ready = status === "connected" || status === "legacy";
   const installed = status === "installed" || status === "disabled";
   $("#ambient-install").hidden = !missing || !api?.open_ambient_addon;
-  $("#ambient-install").textContent = status === "confirm" ? "Reopen installer…" : "Install in Anki…";
+  $("#ambient-install").textContent = status === "legacy" ? "Update add-on…" :
+    status === "confirm" ? "Reopen installer…" : "Install in Anki…";
   $("#ambient-download").hidden = !missing || !!api?.open_ambient_addon;
   $("#ambient-open").hidden = !installed || !api?.open_anki;
   $("#ambient-retry").hidden = status !== "error";
   $("#ambient-session").hidden = !ready;
+  $("#ambient-preview-options").hidden = status !== "connected";
   $("#ambient-start").hidden = $("#ambient-start").disabled = !ready;
   $("#ambient-help").hidden = !missing && !installed;
   $("#ambient-reveal").hidden = !api?.reveal_ambient_addon;
@@ -1778,6 +1799,12 @@ function updateAmbientActions(status) {
 
 function bindAmbient() {
   const dialog = $("#ambient-dialog");
+  const ahead = $("#ambient-lookahead");
+  ahead.checked = true;
+  try { ahead.checked = localStorage.getItem(LOOKAHEAD_KEY) !== "false"; } catch { /* optional */ }
+  ahead.addEventListener("change", () => {
+    try { localStorage.setItem(LOOKAHEAD_KEY, String(ahead.checked)); } catch { /* optional */ }
+  });
   const feedback = $("#ambient-install-status");
   let timer, generation = 0;
   const steps = {
@@ -1787,6 +1814,7 @@ function bindAmbient() {
     installed: ["Add-on installed", "If Anki is open, quit it completely with ⌘Q. Then open Anki and select your profile. We’ll check the connection automatically."],
     disabled: ["Enable the add-on", "In Anki, go to Tools → Add-ons. Enable Anki Agent Ambient Tutor, then quit and reopen Anki."],
     connected: ["Connected to Anki", "Start Ambient, then review a card in Anki. Press Space or click Show Answer to see your explanation."],
+    legacy: ["Add-on update available", "Update the add-on and restart Anki to prepare the next card as soon as the current question appears. You can still start Ambient without lookahead."],
     no_cards: ["No review cards found", "Sync your cards in Anki. Choose a deck with cards in Setup or use Refresh deck in Search."],
     unsupported: ["Live review unavailable", "Use a local Anki profile on Mac or Linux. You can still use Search and Tutor."],
     error: ["Couldn’t check the connection", "Keep Anki Agent open and try again. You can return to Ambient from Tutor at any time."],
@@ -1798,7 +1826,7 @@ function bindAmbient() {
     $("#ambient-status").textContent = title;
     $("#ambient-instructions").textContent = detail;
     feedback.hidden = true;
-    if (status === "connected") {
+    if (status === "connected" || status === "legacy") {
       const deck = state.deck || $("#deck-name").textContent || "All decks";
       const model = $("#desktop-model-name").textContent || state.model;
       $("#ambient-scope").textContent = [deck, model].filter(Boolean).join(" · ");
@@ -1826,7 +1854,7 @@ function bindAmbient() {
     if (!dialog.open || current !== generation || !dialog.isConnected) return;
     if (status === "missing" && dialog.dataset.status === "confirm") status = "confirm";
     showStep(status);
-    if (["missing", "confirm", "installed", "disabled"].includes(status)) {
+    if (["missing", "confirm", "installed", "disabled", "legacy"].includes(status)) {
       timer = setTimeout(check, 2000);
     }
   }
@@ -1865,7 +1893,7 @@ function bindAmbient() {
   nativeAction("#ambient-open", "open_anki", "Open Anki from Applications and select your profile.");
   nativeAction("#ambient-reveal", "reveal_ambient_addon", "Couldn’t show the file. Try reopening Anki Agent.");
   $("#ambient-start").addEventListener("click", () => {
-    if (!dialog.open || dialog.dataset.status !== "connected") return;
+    if (!dialog.open || !["connected", "legacy"].includes(dialog.dataset.status)) return;
     dialog.close();
     startAmbient();
   });
@@ -1873,10 +1901,14 @@ function bindAmbient() {
 
 function startAmbient() {
   if (ambient || !isChat(state.mode) || state.tutorPending) return;
-  const stream = new EventSource("/api/ambient/events?" + new URLSearchParams({deck: state.deck}));
+  const lookahead = $("#ambient-lookahead").checked && $("#ambient-dialog").dataset.status !== "legacy";
+  const stream = new EventSource("/api/ambient/events?" + new URLSearchParams({
+    deck: state.deck, lookahead: lookahead ? "1" : "0",
+  }));
   const input = $("#tutor-input");
   ambient = { stream, savedMessages: state.tutorMessages, draft: input.value, phase: "connecting",
-    tutorUsage: null, showPrompt: false, card: null, recent: new Map() };
+    tutorUsage: null, showPrompt: false, card: null, recent: new Map(),
+    pending: new Set(), lookahead, queued: null };
   state.tutorMessages = [];
   input.value = "";
   $("#ambient-toggle").textContent = "Stop Ambient";
@@ -1894,6 +1926,7 @@ function startAmbient() {
 function stopAmbient() {
   if (!ambient) return;
   ambient.stream.close();
+  cancelLookahead();
   cancelTutorRequest();
   $("#image-viewer").close();
   state.tutorMessages = ambient.savedMessages;
@@ -1908,28 +1941,114 @@ function stopAmbient() {
   renderTutorMessages();
 }
 
-// Anki assigns a new review token on undo. Match the actual card and its
-// generation inputs instead. Only completed first turns live in this session.
-function switchAmbientCard(key) {
-  const {card, recent} = ambient;
-  if (card?.messages) recent.set(card.key, card.messages);
-  const restored = recent.get(key);
-  recent.delete(key); // The active card does not use one of the three undo slots.
-  if (recent.size > AMBIENT_UNDO_LIMIT) recent.delete(recent.keys().next().value);
-  ambient.card = key ? {key, messages: restored} : null;
-  state.tutorMessages = restored ? restored.slice() : [];
+function cancelLookahead() {
+  if (!ambient?.queued) return;
+  const {turn} = ambient.queued;
+  ambient.queued = null;
+  turn?.controller.abort();
 }
 
-function handleReviewEvent({phase, review, text, cardId}) {
+function reviewDay(dayCutoff) {
+  // Anki's study day can roll over hours after local midnight.
+  const tomorrow = new Date();
+  tomorrow.setHours(24, 0, 0, 0);
+  const now = Date.now();
+  const day = Number.isSafeInteger(dayCutoff) && dayCutoff * 1000 > now && dayCutoff * 1000 < now + 172800000
+    ? dayCutoff : tomorrow.getTime() / 1000;
+  if (day !== againDay) {
+    againCards.clear();
+    ambient.recent.clear();
+    cancelLookahead();
+    againDay = day;
+    clearTimeout(rolloverTimer);
+    rolloverTimer = setTimeout(() => {
+      againCards.clear();
+      ambient?.recent.clear();
+      cancelLookahead();
+      againDay = null;
+    }, day * 1000 - now);
+    rolloverTimer.unref?.(); // Allow a headless Node test process to exit.
+  }
+}
+
+function ambientCard({cardId, text, reps}) {
+  const key = JSON.stringify([cardId, text, state.deck, state.model, state.effort, againDay]);
+  // Undo restores the pre-grade repetition count. A scheduled repeat advances it.
+  return {cardId, key, reps, undoKey: JSON.stringify([key, reps]), day: againDay};
+}
+
+function cachedReply(card) {
+  const again = againCards.get(card.cardId);
+  if (again?.key === card.key && again.reps === card.reps) return again.messages;
+  return ambient.recent.get(card.undoKey);
+}
+
+function recordGrade({review, cardId, grade, reps}) {
+  const card = ambient.card;
+  if (review !== ambient.review || card?.cardId !== cardId || card.day !== againDay) return;
+  if (grade === 3 || grade === 4) {
+    againCards.delete(cardId);
+    card.retry = false;
+  } else if (grade === 1 || (grade === 2 && againCards.has(cardId))) {
+    card.retry = true;
+    card.retryReps = reps;
+    rememberAgain(card);
+  }
+}
+
+function rememberAgain(card) {
+  if (!card.retry || !card.messages || card.day !== againDay || ambient?.card !== card) return;
+  // Drop tool traces, follow-ups and uncited search results from the longer cache.
+  const [prompt, reply] = card.messages;
+  const sources = reply.sources.filter(source => source.cited);
+  againCards.set(card.cardId, {key: card.key, reps: card.retryReps,
+    messages: [prompt, {role: "assistant", content: reply.content, sources}]});
+}
+
+function prepareLookahead(next) {
+  if (!ambient.lookahead || !next?.cardId || !next.text || next.cardId === ambient.card?.cardId) return;
+  const card = ambientCard(next);
+  if (ambient.queued?.undoKey === card.undoKey) return;
+  cancelLookahead();
+  if (cachedReply(card)) return;
+  ambient.queued = card;
+  requestTutor(next.text, next.cardId, card);
+}
+
+function switchAmbientCard(event) {
+  const {card, recent, queued} = ambient;
+  if (card?.messages && card.day === againDay) recent.set(card.undoKey, card.messages);
+  const next = event && ambientCard(event);
+  const restored = next && cachedReply(next);
+  recent.delete(next?.undoKey);
+  if (recent.size > AMBIENT_UNDO_LIMIT) recent.delete(recent.keys().next().value);
+  if (next && !restored && queued?.undoKey === next.undoKey) {
+    ambient.queued = null;
+    ambient.card = queued;
+    if (queued.turn) showTutorTurn(queued.turn);
+    else state.tutorMessages = queued.messages.slice();
+  } else {
+    cancelLookahead();
+    ambient.card = next;
+    if (next) next.messages = restored;
+    state.tutorMessages = restored ? restored.slice() : [];
+  }
+}
+
+function handleReviewEvent(event) {
   if (!ambient) return;
+  const {phase, review, text, cardId} = event;
+  if (phase === "profile" || phase === "setup") againCards.clear();
   if (phase === "setup") return stopAmbient();
   if (phase === "unsupported") ambient.stream.close();
+  if (phase === "graded") return recordGrade(event);
   const card = phase === "question" || phase === "answer";
   if (card && (!review || !text || !cardId)) return;
   // Enabling on the back is valid. A late flip for an older card must
   // never unlock the current explanation.
   if (phase === "answer" && ambient.review && review !== ambient.review) return;
   if (ambient.phase === phase && ambient.review === review) return;
+  if (card) reviewDay(event.dayCutoff);
   const changed = review !== ambient.review;
   ambient.phase = phase;
   ambient.review = review;
@@ -1938,15 +2057,17 @@ function handleReviewEvent({phase, review, text, cardId}) {
     ambient.showPrompt = false;
     cancelTutorRequest();
     $("#image-viewer").close();
-    switchAmbientCard(card ? JSON.stringify([cardId, text, state.deck, state.model, state.effort]) : null);
+    switchAmbientCard(card ? event : null);
     $("#tutor-input").value = "";
   }
   if (ambient.revealed) {
     $("#tutor-composer").hidden = false;
     autoGrow($("#tutor-input"));
   }
-  if (changed && card && !ambient.card.messages) return requestTutor(text, cardId);
-  renderTutorMessages();
+  if (changed && card && !ambient.card.messages && !state.tutorPending) requestTutor(text, cardId);
+  else renderTutorMessages();
+  // Start both requests on the question side. Flipping only reveals the current turn.
+  if (changed && phase === "question") prepareLookahead(event.next);
 }
 
 function renderAmbientWaiting(list) {
@@ -2150,9 +2271,13 @@ async function saveTutorSettings(event) {
       body: JSON.stringify(promptFields()),
     });
     const data = await response.json();
-    if (response.ok && mode === "ambient" && ambient) {
-      ambient.recent.clear();
-      ambient.card = null; // An in-flight reply still belongs to the old prompt.
+    if (response.ok && mode === "ambient") {
+      againCards.clear();
+      cancelLookahead();
+      if (ambient) {
+        ambient.recent.clear();
+        ambient.card = null; // An in-flight reply still belongs to the old prompt.
+      }
     }
     if (request !== tutorSettingsRequest || !dialog.open) return;
     if (!response.ok) throw new Error(data.error || "Couldn't save Tutor settings. Please try again.");
@@ -2559,8 +2684,7 @@ async function readTutorStream(response, onEvent) {
   }
 }
 
-function applyTutorEvent(event) {
-  const live = state.tutorLive;
+function applyTutorEvent(event, live = state.tutorLive) {
   if (!live) return;
   const debug = live.debug;
   const attempt = Number(event.attempt) || 1;
@@ -2596,41 +2720,60 @@ async function submitTutor() {
   return requestTutor(text);
 }
 
-async function requestTutor(text, ambientCardId) {
-  // Events report the entire current turn. Replace its estimate instead of
-  // adding each snapshot, including when the final provider counts arrive.
-  const session = ambient || state;
-  const card = ambientCardId && ambient?.card;
-  const previousUsage = session.tutorUsage;
-  state.tutorMessages.push({ role: "user", content: text });
+function showTutorTurn(turn) {
+  ++state.lastReq;
+  state.tutorAbort = turn.controller;
+  state.tutorMessages = turn.messages;
+  state.tutorLive = turn.live;
   state.tutorPending = true;
-  state.tutorLive = {content: "", thinkingOpen: false, startedAt: Date.now(), debug: {
+}
+
+async function requestTutor(text, ambientCardId, queued = null) {
+  const session = ambient || state;
+  const card = queued || (ambientCardId && ambient?.card);
+  const controller = new AbortController();
+  const live = {content: "", thinkingOpen: false, startedAt: Date.now(), debug: {
     model: state.model, streaming: true, thinking: [], response_retries: 0,
   }};
-  renderTutorMessages();
+  const turn = {controller, live, messages: queued ? [] : state.tutorMessages};
+  turn.messages.push({role: "user", content: text});
+  if (queued) queued.turn = turn;
+  else {
+    showTutorTurn(turn);
+    renderTutorMessages();
+  }
 
-  const reqId = ++state.lastReq;
-  const controller = new AbortController();
-  state.tutorAbort = controller;
+  const visible = () => state.tutorAbort === controller && state.mode === "tutor";
+  const active = () => !controller.signal.aborted && (visible() || (queued && ambient?.queued === queued));
+  // Each stream reports cumulative snapshots. Commit its last known usage
+  // exactly once, including an interrupted prediction or a stopped reply.
+  const previousUsage = session.tutorUsage;
+  session.pending?.add(turn);
+  function finishUsage() {
+    if (session.pending?.delete(turn) && turn.usage) {
+      session.tutorUsage = addUsage(session.tutorUsage, turn.usage);
+    }
+  }
+  controller.signal.addEventListener("abort", finishUsage, {once:true});
+  function reportUsage(usage) {
+    if (!usage) return;
+    turn.usage = usage;
+    if (session === state) session.tutorUsage = addUsage(previousUsage, usage);
+    renderTutorUsage();
+  }
+
   let renderTimer = null;
   const renderProgress = (event) => {
-    if (reqId !== state.lastReq || state.mode !== "tutor") return;
-    if (event.event === "usage") {
-      session.tutorUsage = addUsage(previousUsage, event.usage);
-      renderTutorUsage();
-      return;
-    }
-    applyTutorEvent(event);
-    if (renderTimer === null) renderTimer = setTimeout(() => {
+    if (!active()) return;
+    if (event.event === "usage") return reportUsage(event.usage);
+    applyTutorEvent(event, live);
+    if (visible() && renderTimer === null) renderTimer = setTimeout(() => {
       renderTimer = null;
-      if (reqId === state.lastReq && state.mode === "tutor") renderTutorProgress();
+      if (visible()) renderTutorProgress();
     }, 50);
   };
-  // Only conversation text belongs in the next model request. UI errors and
-  // source-card HTML are display state, not earlier tutor answers.
-  const messages = state.tutorMessages
-    .filter((m) => !m.error)
-    .map(({ role, content }) => ({ role, content }));
+  const messages = turn.messages.filter(m => !m.error).map(({role, content}) => ({role, content}));
+  let data;
   try {
     const res = await fetch("/api/tutor", {
       method: "POST",
@@ -2639,55 +2782,40 @@ async function requestTutor(text, ambientCardId) {
       body: JSON.stringify({ messages, deck: state.deck, model: state.model, effort: state.effort, stream: true,
         ambient_card_id: ambientCardId, ambient: ambient && !ambientCardId ? true : undefined }),
     });
-    const data = res.headers?.get("content-type")?.includes("text/event-stream")
+    data = res.headers?.get("content-type")?.includes("text/event-stream")
       ? await readTutorStream(res, renderProgress) : await res.json();
-    if (reqId !== state.lastReq || state.mode !== "tutor") return;
-    clearTimeout(renderTimer);
-    if (data.debug?.usage) session.tutorUsage = addUsage(previousUsage, data.debug.usage);
-    state.tutorPending = false;
-    const thinkingOpen = state.tutorLive?.thinkingOpen;
-    const liveDebug = state.tutorLive?.debug;
-    if (liveDebug) liveDebug.streaming = false;
-    state.tutorLive = null;
-    if (data.error) {
-      state.tutorMessages.push({
-        role: "assistant",
-        content: `_Error: ${data.error}_`,
-        sources: [],
-        error: true,
-        debug: data.debug || liveDebug,
-        thinkingOpen,
-      });
-    } else {
-      state.tutorMessages.push({
-        role: "assistant",
-        content: data.answer || "(no response)",
-        sources: data.sources || [],
-        debug: data.debug,
-        thinkingOpen,
-      });
-      if (card && data.answer?.trim()) card.messages = state.tutorMessages.slice();
-    }
-    renderTutorMessages();
-    if (!ambientCardId) $("#tutor-input")?.focus();
+    if (active()) reportUsage(data.debug?.usage);
   } catch (e) {
-    if (reqId !== state.lastReq || state.mode !== "tutor" || e.name === "AbortError") return;
-    state.tutorPending = false;
-    const debug = state.tutorLive?.debug;
-    if (debug) debug.streaming = false;
-    state.tutorLive = null;
-    state.tutorMessages.push({
-      role: "assistant",
-      content: `_Network error: ${String(e)}_`,
-      sources: [],
-      error: true,
-      debug,
-    });
-    renderTutorMessages();
+    if (!active() || e.name === "AbortError") return;
+    data = {error: String(e), network: true};
   } finally {
     clearTimeout(renderTimer);
-    if (reqId === state.lastReq) state.tutorAbort = null;
+    finishUsage();
+    controller.signal.removeEventListener("abort", finishUsage);
   }
+  if (!active()) return;
+  live.debug.streaming = false;
+  const reply = data.error
+    ? {role: "assistant", content: "_" + (data.network ? "Network error" : "Error") + ": " + data.error + "_",
+       sources: [], error: true, debug: data.debug || live.debug, thinkingOpen: live.thinkingOpen}
+    : {role: "assistant", content: data.answer || "(no response)", sources: data.sources || [],
+       debug: data.debug, thinkingOpen: live.thinkingOpen};
+  turn.messages.push(reply);
+  if (card && !data.error && data.answer?.trim()) {
+    card.messages = turn.messages.slice();
+    rememberAgain(card);
+  }
+  if (queued) queued.turn = null;
+  if (!visible()) {
+    // A failed background request is retried normally if this card appears.
+    if (!card.messages) ambient.queued = null;
+    return;
+  }
+  state.tutorPending = false;
+  state.tutorAbort = null;
+  state.tutorLive = null;
+  renderTutorMessages();
+  if (!ambientCardId) $("#tutor-input")?.focus();
 }
 
 // Minimal Markdown → HTML for tutor answers. Supports inline code, bold/italic,

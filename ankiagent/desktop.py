@@ -10,6 +10,7 @@ import threading
 from flask import Flask, jsonify, render_template, request
 from werkzeug.wsgi import ClosingIterator
 
+from .index_cleanup import clean_stale_indexes
 from .settings import SettingsStore, discover_profiles
 from .providers import PROVIDERS, desktop_provider
 from .parse import list_anki_decks, looks_like_anki_collection
@@ -126,6 +127,9 @@ class DesktopManager:
                 self.on_ready()
         except Exception as error:
             self._set_status("setup", str(error))
+        finally:
+            # Run on the preparation worker after reporting readiness to the UI.
+            clean_stale_indexes(self.store.root / "cache")
 
     def _load_backend(self, path, name):
         from . import ingest, search

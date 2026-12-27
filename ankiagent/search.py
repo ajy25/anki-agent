@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Iterable
 
@@ -342,6 +343,46 @@ def related_notes(guid, deck="", limit=3, *, text=""):
         return []
     hits = fast_search(query, deck=deck, limit=limit + 1)
     return [n for n in hits if n["guid"] != guid][:limit]
+
+
+def drug_profile_notes(note, deck="", limit=6):
+    """Supplement similar cards with other facets of each named AnKing drug."""
+    text = f"{note.get('front', '')}\n{note.get('back', '')}"
+    families = {}
+    for tag in note.get("tags") or ():
+        if not re.match(r"^#AK_Library::\d+_Pharmacology::", tag):
+            continue
+        family, _, facet = tag.rpartition("::")
+        name = family.rsplit("::", 1)[-1].replace("_", " ")
+        # Cross-tags often name drugs that are absent from the card itself.
+        if facet.startswith("*") and name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I):
+            families[family] = None
+            if len(families) >= limit:
+                break
+    if not families:
+        return []
+
+    # Fetch only IDs until we have chosen a small, balanced set of excerpts.
+    facets = ("Clinical_Use", "Mechanism", "Adverse_Effects", "Contraindications")
+    groups = {f"{family}::*{facet}": [] for facet in facets for family in families}
+    where, args = _conditions(parse_query(""), deck, "", (), (), (), None)
+    where.extend(["t.tag IN (" + ",".join("?" for _ in groups) + ")", "n.guid != ?"])
+    con = get_conn()
+    rows = con.execute("SELECT t.tag, n.guid FROM note_tags t JOIN notes n ON n.guid=t.guid WHERE "
+                       + " AND ".join(where) + " ORDER BY t.guid", [*args, *groups, note["guid"]])
+    for tag, guid in rows:
+        groups[tag].append(guid)
+    # Give each drug's indications a slot before taking a second mechanism note.
+    ids = {}
+    for row in zip_longest(*groups.values()):
+        for guid in row:
+            if guid:
+                ids[guid] = None
+        if len(ids) >= limit:
+            break
+    chosen = list(ids)[:limit]
+    notes = _hydrate(con, chosen)
+    return [notes[g] for g in chosen if g in notes]
 
 
 def fuse_ranks(lexical, neighbors):

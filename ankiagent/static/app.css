@@ -973,7 +973,7 @@ body.mode-tutor .results > .tutor-shell {
 #ambient-toggle[aria-pressed="true"]::before { background: currentColor; }
 #ambient-dialog { width: min(460px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 #ambient-dialog .tutor-settings-heading { margin-bottom: 12px; }
-#ambient-dialog .tutor-settings-actions { align-items: center; justify-content: flex-end; margin-top: 14px; }
+#ambient-dialog .tutor-settings-actions { align-items: center; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
 #ambient-dialog .tutor-settings-actions > button { background: #245ecb; color: white; border: none; padding: 10px 16px; font-weight: 600; }
 #ambient-dialog a { color: var(--accent); font-size: 13px; }
 .ambient-intro, .ambient-connection { font-size: 14px; line-height: 1.5; }
@@ -983,6 +983,10 @@ body.mode-tutor .results > .tutor-shell {
 #ambient-dialog[data-status="connected"] .ambient-connection p { color: inherit; }
 #ambient-help { font-size: 13px; color: var(--text-dim); }
 #ambient-scope { font-size: 14px; font-weight: 600; margin: 16px 0 4px; }
+#ambient-preview-options { margin: 14px 0; padding: 12px; border-radius: 10px; background: var(--bg-card); border: 1px solid var(--border); }
+#ambient-preview-options label { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+#ambient-lookahead { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#ambient-preview-options p { margin: 6px 0 0; }
 .tutor-settings-dialog {
   width: min(760px, calc(100vw - 32px)); max-height: 88vh; overflow: auto;
   padding: 24px; border: 1px solid var(--border-strong); border-radius: 14px;

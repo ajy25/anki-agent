@@ -996,8 +996,9 @@ test("Ambient checks stop on dismissal and a failed handoff offers Finder", asyn
   assert.equal(f.run("ambient"), null);
 });
 
-async function ambientFixture() {
+async function ambientFixture({ahead, status = "connected"} = {}) {
   const storage = new Map([["ankiagent.clearChatOnClose", "false"]]);
+  if (ahead !== undefined) storage.set("ankiagent.ambientLookahead", String(ahead));
   const f = fixture({render: true, storage});
   f.run(`
     window.EventSource = class {
@@ -1014,7 +1015,7 @@ async function ambientFixture() {
   assert.equal(f.run("window.events"), undefined);
   const check = f.node("#ambient-toggle").click();
   assert.equal(f.requests.length, 1);
-  f.requests.shift().respond({status: "connected"});
+  f.requests.shift().respond({status});
   await check;
   assert.equal(f.run("window.events"), undefined); // no subscription without opt-in
   f.node("#ambient-start").listeners.click();
@@ -1025,6 +1026,194 @@ async function ambientFixture() {
   }
   return {...f, storage, events, review, chat: f.node("#tutor-messages")};
 }
+
+function study(f, phase, id, extra = {}) {
+  f.run("window.events").onmessage({data:JSON.stringify({
+    phase, review:"visit" + id, text:"Card " + id, cardId:String(id), reps:0, ...extra,
+  })});
+}
+const prediction = {cardId:"2", text:"Card 2", reps:0};
+
+test("Lookahead defaults on, remembers opt-out and leaves the older add-on usable", async () => {
+  const f = await ambientFixture();
+  assert.equal(f.node("#ambient-lookahead").checked, true);
+  assert.match(f.events.url, /lookahead=1/);
+  f.node("#ambient-lookahead").checked = false;
+  f.node("#ambient-lookahead").listeners.change();
+  assert.equal(f.storage.get("ankiagent.ambientLookahead"), "false");
+  for (const opts of [{ahead:false}, {status:"legacy"}]) {
+    const off = await ambientFixture(opts);
+    assert.match(off.events.url, /lookahead=0/);
+    study(off,"question",1,{next:prediction});
+    study(off,"answer",1);
+    assert.equal(off.requests.length,1);
+    if (opts.status) assert.equal(off.node("#ambient-download").hidden,false);
+    off.run("stopAmbient()");
+  }
+});
+
+test("The question starts both turns immediately and each flip reveals only its own reply", async () => {
+  const f = await ambientFixture();
+  study(f,"question",1,{next:prediction});
+  assert.equal(f.requests.length,2);
+  assert.equal(f.requests[0].payload.ambient_card_id,"1");
+  assert.deepEqual(f.requests[1].payload.messages,[{role:"user",content:"Card 2"}]);
+  assert.equal(f.requests[1].payload.ambient_card_id,"2");
+  study(f,"question",1,{next:prediction});
+  f.requests[1].respond({answer:"Future fact [1]", sources:[{ref:"1",cited:true}],debug:{usage:usage(100,30,.02)}});
+  f.requests[0].respond({answer:"Reading now", debug:{usage:usage(50,15,.01)}});
+  await new Promise(setImmediate);
+  study(f,"answer",4);
+  assert.doesNotMatch(f.chat.innerHTML,/Reading now|Future fact|Card 2/);
+  assert(f.node("#tutor-sources-rail").hidden);
+  study(f,"answer",1,{next:{cardId:"3",text:"Wrong forecast"}});
+  assert.equal(f.requests.length,2);
+  assert.match(f.chat.innerHTML,/Reading now/);
+  assert.doesNotMatch(f.chat.innerHTML,/Future fact|Card 2/);
+  assert.equal(f.node("#tutor-tokens").textContent,"150 in · 45 out");
+  study(f,"question",2);
+  assert(!f.state().tutorPending);
+  assert.doesNotMatch(f.chat.innerHTML,/Future fact|Reading now/);
+  assert(f.node("#tutor-sources-rail").hidden);
+  study(f,"answer",2);
+  assert.match(f.chat.innerHTML,/Future fact/);
+  assert(!f.node("#tutor-sources-rail").hidden);
+  assert.equal(f.requests.length,2);
+  assert.equal(f.node("#tutor-tokens").textContent,"150 in · 45 out");
+});
+
+test("Advancing reuses the pending prediction and immediately starts exactly one more", async () => {
+  const f = await ambientFixture();
+  study(f,"question",1,{next:prediction});
+  study(f,"answer",1);
+  study(f,"question",2,{next:{cardId:"3",text:"Card 3",reps:0}});
+  assert.deepEqual(f.requests.map(r=>r.payload.ambient_card_id),["1","2","3"]);
+  assert(f.requests[0].signal.aborted);
+  assert(!f.requests[1].signal.aborted);
+  f.requests[2].respond({answer:"Third answer"});
+  f.requests[1].respond({answer:"Second answer"});
+  await new Promise(setImmediate);
+  assert.doesNotMatch(f.chat.innerHTML,/Second answer|Third answer/);
+  study(f,"answer",2);
+  assert.match(f.chat.innerHTML,/Second answer/);
+  assert.doesNotMatch(f.chat.innerHTML,/Third answer/);
+  study(f,"question",3);
+  study(f,"answer",3);
+  assert.match(f.chat.innerHTML,/Third answer/);
+  assert.equal(f.requests.length,3);
+});
+
+test("Lookahead can be promoted mid-stream, with independent follow-up costs and hidden tools", async () => {
+  const f = await ambientFixture();
+  study(f,"question",1,{next:prediction});
+  const queue = f.requests[1].respondStream();
+  queue.event("usage",{usage:usage(100,7,.03,true)});
+  queue.event("answer_delta",{text:"Incoming"});
+  queue.event("tool",{step:{type:"tool",text:"Future search"}});
+  f.requests[0].respond({answer:"First",debug:{usage:usage(20,4,.01)}});
+  await new Promise(setImmediate);
+  assert.equal(f.node("#tutor-tokens").textContent,"≈ 120 in · 11 out");
+  study(f,"answer",1);
+  const sent = f.send("Explain again");
+  assert.deepEqual(f.requests[2].payload.messages.map(m=>m.content),["Card 1","First","Explain again"]);
+  f.requests[2].respond({answer:"Follow up",debug:{usage:usage(15,5,.005)}});
+  await sent;
+  assert.doesNotMatch(f.chat.innerHTML,/Future search|Incoming/);
+  study(f,"question",2);
+  assert(!f.requests[1].signal.aborted);
+  assert.equal(f.requests.length,3);
+  assert(f.state().tutorPending);
+  assert.doesNotMatch(f.chat.innerHTML,/Future search|Incoming/);
+  study(f,"answer",2);
+  assert.match(f.chat.innerHTML,/Future search[\s\S]*Incoming/);
+  queue.event("done",{answer:"Second",debug:{usage:usage(102,13,.04)}});
+  await new Promise(setImmediate);
+  assert.match(f.chat.innerHTML,/Second/);
+  assert.equal(f.node("#tutor-tokens").textContent,"137 in · 22 out");
+  assert.equal(f.node("#tutor-cost").textContent,"Est. $0.0550");
+});
+
+test("A changed card, failed prediction, changed model or stop cannot leak an old prediction", async () => {
+  for (const reason of ["other", "edit", "failure", "model", "stop"]) {
+    const f = await ambientFixture();
+    study(f,"question",1,{next:prediction});
+    if (reason === "failure") {
+      f.requests[1].respond({error:"not ready"});
+      await new Promise(setImmediate);
+    }
+    if (reason === "stop") {
+      f.run("stopAmbient()");
+      assert(f.requests[1].signal.aborted && f.requests[0].signal.aborted);
+      continue;
+    }
+    if (reason === "model") f.run('state.model = "other"');
+    const id = reason === "other" ? 3 : 2;
+    study(f,"question",id,reason === "edit" ? {text:"Edited card"} : {});
+    assert.equal(f.requests.length,3);
+    if (reason !== "failure") {
+      assert(f.requests[1].signal.aborted);
+      f.requests[1].respond({answer:"Wrong prediction"});
+    }
+    f.requests[2].respond({answer:"Correct"});
+    await new Promise(setImmediate);
+    study(f,"answer",id);
+    assert.match(f.chat.innerHTML,/Correct/);
+    assert.doesNotMatch(f.chat.innerHTML,/Wrong prediction|not ready/);
+  }
+});
+
+test("Again survives undo eviction, Hard and a pause. Good and Easy release it", async () => {
+  for (const grade of [3,4]) {
+    const f = await ambientFixture();
+    study(f,"answer",2);
+    f.requests[0].respond({answer:"Reusable [1]",sources:[{cited:true,ref:"1"}],debug:{usage:usage(30,20,.001)}});
+    await new Promise(setImmediate);
+    study(f,"graded",2,{grade:1,reps:1});
+    for (let i=3;i<8;i++) {
+      study(f,"question",i,i === 7 ? {next:{...prediction,reps:1}} : {});
+      f.requests.at(-1).respond({answer:"Other"});
+      await new Promise(setImmediate);
+    }
+    study(f,"answer",7);
+    assert.equal(f.requests.length,6);
+    study(f,"question",2,{reps:1});
+    assert.doesNotMatch(f.chat.innerHTML,/Reusable/);
+    study(f,"answer",2,{reps:1});
+    assert.match(f.chat.innerHTML,/Reusable/);
+    assert(!f.node("#tutor-sources-rail").hidden);
+    assert.equal(f.node("#tutor-tokens").textContent,"30 in · 20 out");
+    study(f,"graded",2,{grade:2,reps:2});
+    f.run("stopAmbient(); startAmbient()");
+    study(f,"answer",2,{reps:2});
+    assert.equal(f.requests.length,6);
+    assert.match(f.chat.innerHTML,/Reusable/);
+    assert.equal(f.node("#tutor-tokens").textContent,"0 in · 0 out");
+    study(f,"graded",2,{grade,reps:3});
+    assert.equal(f.run("againCards.size"),0);
+    study(f,"question",8);
+    study(f,"question",2,{reps:3});
+    assert.equal(f.requests.length,8);
+    assert.doesNotMatch(f.storage.get("ankiagent.chatHistory"),/Reusable/);
+  }
+});
+
+test("Again expires at the Anki day boundary and cannot reuse changed review inputs", async () => {
+  for (const reason of ["day","edit","effort","gradeWhilePaused"]) {
+    const f = await ambientFixture({ahead:false});
+    const dayCutoff = Math.ceil(Date.now()/1000)+3600;
+    study(f,"answer",2,{dayCutoff});
+    f.requests[0].respond({answer:"Prior day"});
+    await new Promise(setImmediate);
+    study(f,"graded",2,{grade:1,reps:1,dayCutoff});
+    study(f,"question",3,{dayCutoff});
+    if (reason === "effort") f.run('state.effort="high"');
+    study(f,"question",2,{reps:reason === "gradeWhilePaused" ? 2 : 1,
+      dayCutoff:reason === "day" ? dayCutoff+86400 : dayCutoff,
+      text:reason === "edit" ? "Updated" : "Card 2"});
+    assert.equal(f.requests.length,3);
+    if (reason === "day") assert.equal(f.run("againCards.size"),0);
+  }
+});
 
 test("Ambient prefetches once, hiding the card, sources and full answer until the matching flip", async () => {
   const f = await ambientFixture();

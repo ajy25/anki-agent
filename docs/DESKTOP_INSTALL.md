@@ -36,8 +36,8 @@ Without a checkout, download the [standalone installer](https://raw.githubuserco
 ```
 
 - Omit `--destination` in an interactive terminal to choose a folder at the prompt. An assistant running noninteractively should ask first and supply the folder. Use `--destination "$HOME/Desktop"` for the Desktop. If a folder needs administrator approval, let the user authorize it or choose a different folder.
-- The installer selects the highest published Mac version with a matching ZIP and manifest, including previews. Add `--version 1.7.0` to require that exact public version. For a trusted local build use `--archive "/path/to/Anki-Agent-1.7.0-macOS-arm64-preview.zip"` with its matching JSON file beside it. This avoids GitHub entirely.
-- For an approved upgrade, have the user finish active work and quit Anki Agent with **Command-Q**. Use the same folder and append `--replace`. A fresh install never replaces an existing copy by default. The installer refuses downgrades, prints a rollback path and restores the previous app if verification fails after replacement.
+- The installer selects the highest published Mac version with a matching ZIP and manifest, including previews. Add `--version 1.7.1` to require that exact version once published. For a trusted local build use `--archive "/path/to/Anki-Agent-1.7.1-macOS-arm64-preview.zip"` with its matching JSON file beside it. This avoids GitHub entirely.
+- For an approved upgrade, have the user finish active work and quit Anki Agent with **Command-Q**. Use the same folder and append `--replace`. A fresh install never replaces an existing copy by default. The installer refuses downgrades, prints a rollback path and restores the previous app if verification fails after replacement. After verification, it keeps the latest rollback and prunes older, inactive backups it can verify in that folder. It leaves manual copies and collection backups alone.
 - The installer verifies the manifest, ZIP size and SHA-256, bundle identifier, version and signature. It checks Gatekeeper for notarized builds. An ad hoc preview signature does not establish publisher identity. Stop if verification fails. Leave the app closed until the user is ready, since an existing automatic indexing preference may cause paid updates on launch.
 - On success, record the verified location, version and signing status. Continue with [first launch](#4-help-with-first-launch). If Python or the GitHub API is unavailable, follow the manual process below.
 
@@ -82,7 +82,7 @@ Require successful signature verification, identifier `org.ankiagent.desktop` an
 
 ## 4. Help with first launch
 
-Open the installed copy when the user is ready. For trusted previews blocked by macOS, follow the [first-open steps](MAC_SETUP.md#if-macos-blocks-the-first-open). These labels apply to Desktop 1.7.0. For older releases, use the controls available in the installed version.
+Open the installed copy when the user is ready. For trusted previews blocked by macOS, follow the [first-open steps](MAC_SETUP.md#if-macos-blocks-the-first-open). These labels apply to Desktop 1.7.1. For older releases, use the controls available in the installed version.
 
 - Have the user enter their [OpenRouter key](https://openrouter.ai/settings/keys) **directly in Setup**, outside chat and screenshots. Leave an existing key blank to keep it. **Test** checks the credential without sending cards or consuming model credits. Users migrating from Groq need an OpenRouter key.
 - Keep the user's profile and deck selection. Ask if unclear. A parent deck includes subdecks. Select **All decks in this profile** only if intended. Click **Save & open deck** and let local preparation finish.
@@ -92,7 +92,7 @@ Open the installed copy when the user is ready. For trusted previews blocked by 
 | --- | --- |
 | Search and Tutor | Skip both extras. Regular use needs no add-on. |
 | [Semantic search](MAC_SETUP.md#semantic-search) | **Set up semantic search** opens a local estimate. Show the scope, price, time and **Update automatically** setting. **Build index** sends note fronts and backs to OpenRouter for paid embedding. Only build with the user's approval. Otherwise choose **Skip for now**. |
-| [Ambient Tutor](MAC_SETUP.md#review-with-ambient-tutor) | Choose **Set up Ambient Tutor next** or **Tutor → Ambient → Install in Anki…**. Let the user confirm the bundled add-on in Anki and restart Anki. Verify **Connected to Anki**. Leave **Start Ambient** to the user. Each new question can incur charges before the card is flipped. |
+| [Ambient Tutor](MAC_SETUP.md#review-with-ambient-tutor) | Choose **Set up Ambient Tutor next** or **Tutor → Ambient → Install in Anki…**. For an old add-on, choose **Update add-on…** to install version 1.2. Let the user confirm and restart Anki. Verify **Connected to Anki**. Explain that **Prepare one card ahead** defaults on and predictions may cost credits even if skipped. Preserve the user's preference and leave **Start Ambient** to them. |
 
 ## 5. Verify and report
 

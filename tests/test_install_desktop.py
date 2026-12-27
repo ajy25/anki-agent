@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -53,7 +54,9 @@ class DesktopInstallTests(unittest.TestCase):
         (contents / "_CodeSignature").mkdir()
         (contents / "_CodeSignature/CodeResources").write_bytes(b"old")
 
-    def fake_mac(self, command, *, check):
+    def fake_mac(self, command, *, check=False, **kwargs):
+        if command[0] == "/usr/sbin/lsof":
+            return subprocess.CompletedProcess(command, 1, b"", b"")
         self.assertTrue(check)
         if command[0] == "/usr/bin/ditto":
             with zipfile.ZipFile(command[-2]) as package:
@@ -117,6 +120,8 @@ class DesktopInstallTests(unittest.TestCase):
     def test_upgrade_keeps_separate_copy_and_rolls_back_failed_verification(self):
         self.install_old()
 
+        prior = self.rollback("previous")
+
         def fail_after_swap(command, *, check):
             self.fake_mac(command, check=check)
             if command[-1] == str(self.target):
@@ -127,11 +132,55 @@ class DesktopInstallTests(unittest.TestCase):
                     self.assertRaises(subprocess.CalledProcessError):
                 installer.install(self.folder, archive=self.archive, replace=True)
             self.assertEqual(installer.bundle_version(self.target), "1.6.1")
+            self.assertTrue(prior.exists())
+            self.assertEqual(list(self.folder.glob(".ankiagent-backup-*")), [prior])
             with patch.object(subprocess, "run", side_effect=self.fake_mac):
                 installer.install(self.folder, archive=self.archive, replace=True)
         self.assertEqual(installer.bundle_version(self.target), "1.7.0")
         self.assertFalse((self.target / "Contents/old").exists())
         self.assertEqual(len(list(self.folder.glob(".ankiagent-backup-*/Anki Agent.app/Contents/old"))), 1)
+        self.assertFalse(prior.exists())
+
+    def rollback(self, suffix):
+        backup = self.folder / (".ankiagent-backup-1.6.1-" + suffix)
+        shutil.copytree(self.target, backup / installer.APP)
+        return backup
+
+    def test_upgrade_prunes_only_known_unused_rollback_bundles(self):
+        self.install_old()
+        old = self.rollback("12345678")
+        unknown = self.rollback("anything-else")
+        with_files = self.rollback("hasfiles")
+        (with_files / "notes.txt").write_text("keep")
+        alias = self.folder / ".ankiagent-backup-1.6.1-symlink1"
+        alias.symlink_to(unknown, target_is_directory=True)
+        broken = self.rollback("badplist")
+        (broken / installer.APP / "Contents/Info.plist").write_bytes(plistlib.dumps([]))
+        unsigned = self.rollback("unsigned")
+        active = self.rollback("inuse123")
+        def protected(command, **kwargs):
+            if str(unsigned) in command[-1]:
+                raise subprocess.CalledProcessError(1, command)
+            if command[0] == "/usr/sbin/lsof" and str(active) in command[-1]:
+                return subprocess.CompletedProcess(command, 0, b"111", b"")
+            return self.fake_mac(command, **kwargs)
+        with patch.object(subprocess, "check_output", return_value="0\n"), \
+                patch.object(subprocess, "run", side_effect=protected):
+            installer.install(self.folder, archive=self.archive, replace=True)
+        self.assertFalse(old.exists())
+        self.assertTrue(alias.is_symlink())
+        for folder in (unknown, with_files, broken, unsigned, active):
+            self.assertTrue((folder / installer.APP).is_dir())
+        self.assertEqual(installer.bundle_version(self.target), "1.7.0")
+
+    def test_identical_reinstall_retains_one_rollback(self):
+        self.install_old()
+        self.rollback("12345678")
+        self.rollback("abcdefgh")
+        with patch.object(subprocess, "run", side_effect=self.fake_mac):
+            installer.prune_rollbacks(self.folder, "1.6.1", keep=None)
+        self.assertEqual(len(list(self.folder.glob(".ankiagent-backup-*"))), 1)
+        self.assertTrue(self.target.is_dir())
 
     def test_same_version_new_build_is_replaced_once(self):
         self.install_old("1.7.0")
