@@ -1,4 +1,6 @@
-# Demo video
+# Demo videos
+
+## MCP and Desktop overview
 
 `public/demo.mp4` is a 30-second animated overview of Anki Agent, added on 2026-12-15 (1920×1080, H.264, 60 fps, AAC stereo). It replaces the earlier 17-second screen recording of Desktop 1.3.1.
 
@@ -16,4 +18,17 @@ The animation uses sample card counts, percentages and question IDs. It contains
 
 `public/demo-poster.jpg` is the frame at 2.5 s. `public/demo.vtt` supplies scene captions.
 
-To update the demo, replace the MP4, poster and captions together. Change the `?v=` query on all three in `public/index.html` so browsers fetch the new files, and update this note. Upload the same MP4 as a GitHub attachment and replace the standalone video URL near the top of `README.md`.
+## Ambient Tutor
+
+`public/ambient-tutor.mp4` shows a scripted review in Desktop 1.7.1 (40 seconds, 1920×1080, H.264, 30 fps, AAC stereo). It pairs the Tutor interface with simulated Anki cards. The responses, citations, usage and timings are examples.
+
+1. Start Ambient with one-card lookahead enabled. The explanation stays hidden while you recall the answer.
+2. Flip the first card to see the drug’s use, mechanism and adverse effects.
+3. Advance to the next card and compare propofol with etomidate.
+4. Open a numbered citation to see the source card, then ask a follow-up question.
+
+`public/ambient-tutor-poster.jpg` shows the first flip. The video has on-screen captions. Its optional English track, `public/ambient-tutor.vtt`, is off by default. It places captions at the top to keep the on-screen text visible.
+
+## Updating a video
+
+Replace its MP4, poster and captions together. Change the matching `?v=` values in `public/index.html`, including the download link. Keep the public anchors `#demo` and `#ambient-demo` stable. Upload the same MP4 as a GitHub attachment and replace only the corresponding URL in the README demo table. Check that both attachments still render as players and both caption links reach the right video.

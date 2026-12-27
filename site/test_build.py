@@ -172,6 +172,28 @@ class SiteBuildTests(unittest.TestCase):
                 self.assertEqual([float(v) for v in re.findall(r"\$([\d.]+)", line)], prices)
         self.assertIn("docs/PRICING.md", page)
 
+    def test_both_demos_have_players_and_readme_links(self):
+        readme = (site.ROOT / "README.md").read_text()
+        demos = readme.partition("## Demos")[2].partition("\n## ")[0]
+        attachments = re.findall(r"https://github.com/user-attachments/assets/[\da-f-]+", demos)
+        self.assertGreaterEqual(len(set(attachments)), 2)
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            site.build(output, [release("1.7.1")])
+            page = (output / "index.html").read_text()
+            for anchor, name in (("demo", "demo"), ("ambient-demo", "ambient-tutor")):
+                with self.subTest(anchor=anchor):
+                    self.assertIn(f"https://ajy25.github.io/anki-agent/#{anchor}", demos)
+                    self.assertIn(f'href="#{anchor}"', page)
+                    player = page.split(f'<figure id="{anchor}">', 1)[1].split("</figure>", 1)[0]
+                    self.assertIn("<video controls", player)
+                    self.assertIn(f'poster="{name}-poster.jpg', player)
+                    self.assertIn(f'<source src="{name}.mp4', player)
+                    self.assertIn(f'<track kind="captions" src="{name}.vtt', player)
+                    with (output / f"{name}.mp4").open("rb") as video:
+                        self.assertEqual(video.read(8)[4:], b"ftyp")
+                    self.assertTrue((output / f"{name}.vtt").read_text().startswith("WEBVTT"))
+
     def test_missing_assets_and_anchors_fail_validation(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)

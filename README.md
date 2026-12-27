@@ -7,9 +7,12 @@ Anki Agent offers **two independent products**. Sync Anki on your computer, then
 | **Anki Agent MCP** | In your own AI assistant. Search cards, check progress and build decks from lecture notes. | [Install with an assistant](#install-with-an-assistant) |
 | **Anki Agent Desktop** | In a Mac app. Browse search results and ask a tutor that cites your cards. | [Download for Mac](https://ajy25.github.io/anki-agent/#download) · [Install with an assistant](#install-desktop-with-an-assistant) |
 
-https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e
+## Demos
 
-[Watch the 30-second demo with captions](https://ajy25.github.io/anki-agent/#demo)
+| MCP and Desktop overview · 30 seconds | Ambient Tutor · 40 seconds |
+| --- | --- |
+| https://github.com/user-attachments/assets/367494e2-0ae3-4fb4-9343-569ca17b3f0e | https://github.com/user-attachments/assets/4b555214-17c3-474b-aa8a-1c3aaed72ecb |
+| [Watch the overview with captions](https://ajy25.github.io/anki-agent/#demo) | [Watch Ambient Tutor with captions](https://ajy25.github.io/anki-agent/#ambient-demo) |
 
 ## Anki Agent MCP
 
