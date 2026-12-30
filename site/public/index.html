@@ -3,10 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Connect your Anki collection to your own AI assistant with Anki Agent MCP, or search and study in Anki Agent Desktop for Mac. Install either product independently.">
-  <title>Anki Agent — MCP server and Mac desktop app</title>
+  <title>Anki Agent | Anki MCP Server and AI Tutor for Mac</title>
+  <meta name="description" content="Search Anki flashcards and create decks from lecture notes with ChatGPT Work, Claude Code or Codex. Get answers that cite your cards with the Mac AI tutor.">
+  <link rel="canonical" href="https://ajy25.github.io/anki-agent/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Anki Agent">
+  <meta property="og:title" content="Anki Agent | Anki MCP Server and AI Tutor for Mac">
+  <meta property="og:description" content="Search Anki flashcards and create decks from lecture notes with ChatGPT Work, Claude Code or Codex. Get answers that cite your cards with the Mac AI tutor.">
+  <meta property="og:url" content="https://ajy25.github.io/anki-agent/">
+  <meta property="og:image" content="https://ajy25.github.io/anki-agent/demo-poster.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.7.1-demos">
+  <link rel="stylesheet" href="style.css?v=study-guides">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "Anki Agent",
+    "alternateName": "AnkiAgent",
+    "url": "https://ajy25.github.io/anki-agent/",
+    "codeRepository": "https://github.com/ajy25/anki-agent",
+    "programmingLanguage": "Python",
+    "description": "Search Anki flashcards and create decks from lecture notes with ChatGPT Work, Claude Code or Codex. Get answers that cite your cards with the Mac AI tutor."
+  }
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -19,8 +39,8 @@
   </header>
 
   <main id="main">
-    <h1>How do you want to study?</h1>
-    <p class="intro">Anki Agent offers two independent products. Install either one or use both with your synced Anki collection.</p>
+    <h1>Study your flashcards with Anki Agent</h1>
+    <p class="intro">Connect your AI assistant to Anki with the local MCP server, or use the AI tutor for Mac to get answers that cite your cards. Each works on its own.</p>
     <div class="products">
       <section class="product mcp" aria-labelledby="server-title">
         <div class="label">
@@ -28,11 +48,11 @@
           In your AI assistant
         </div>
         <h2 id="server-title">Anki Agent MCP</h2>
-        <p>Ask ChatGPT Work or Claude Code to find cards, check review progress or build a deck from your lecture notes.</p>
+        <p>Ask ChatGPT Work, Claude Code or Codex to find cards, check review progress or build a deck from your lecture notes.</p>
         <p class="requires">Your assistant must support local MCP servers. The default setup works without Desktop or an extra API key.</p>
         <div class="actions">
           <a class="primary" href="#mcp">Set up MCP <span aria-hidden="true">↓</span></a>
-          <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Examples</a>
+          <a href="anki-mcp-server.html">Anki MCP guide</a>
         </div>
         <p class="meta">Source version __MCP_VERSION__ · Local edits on by default · <a href="#demo">Watch MCP</a></p>
       </section>
@@ -48,7 +68,7 @@
           <a class="primary" href="__DOWNLOAD_URL__">__DOWNLOAD_LABEL__</a>
           <a href="#desktop-agent">Install with an assistant</a>
         </div>
-        <p class="meta">__DOWNLOAD_STATUS__ · <a href="#setup">Mac setup</a> · <a href="#ambient-demo">Watch Ambient Tutor</a></p>
+        <p class="meta">__DOWNLOAD_STATUS__ · <a href="#setup">Mac setup</a> · <a href="anki-ai-tutor.html">AI tutor guide</a> · <a href="#ambient-demo">Watch Ambient Tutor</a></p>
       </section>
     </div>
 
@@ -130,6 +150,10 @@ Check the installed version and local deck access without paid requests or showi
 
     <section class="questions" aria-labelledby="questions-title">
       <h2 id="questions-title">Common questions</h2>
+      <details>
+        <summary>Do I need AnkiConnect to use the Anki MCP server?</summary>
+        <p>No. Anki Agent MCP can read a synced local collection with Anki closed. You need a client that supports local MCP servers. Follow the <a href="anki-mcp-server.html">connection guide</a> to check which deck your assistant can see.</p>
+      </details>
       <details>
         <summary>What can my assistant or AI provider see?</summary>
         <p><strong>MCP</strong> shares the notes and images your assistant requests, even in read-only mode. Ask for counts when you don’t need card text. Local indexing keeps embeddings on your computer. The OpenRouter option sends note fronts, backs and text queries to the embedding provider.</p>

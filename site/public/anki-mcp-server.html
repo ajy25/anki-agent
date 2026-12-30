@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anki MCP Server for ChatGPT Work, Claude Code and Codex | Anki Agent</title>
+  <meta name="description" content="Connect an AI assistant to your Anki decks, check study progress and turn lecture objectives into flashcards. Start with a read-only search.">
+  <link rel="canonical" href="https://ajy25.github.io/anki-agent/anki-mcp-server.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Anki Agent">
+  <meta property="og:title" content="Anki MCP Server for ChatGPT Work, Claude Code and Codex | Anki Agent">
+  <meta property="og:description" content="Connect an AI assistant to your Anki decks, check study progress and turn lecture objectives into flashcards. Start with a read-only search.">
+  <meta property="og:url" content="https://ajy25.github.io/anki-agent/anki-mcp-server.html">
+  <meta property="og:image" content="https://ajy25.github.io/anki-agent/demo-poster.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="style.css?v=study-guides">
+</head>
+<body class="study-guide mcp">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header>
+    <a class="brand" href="./"><img src="icon.svg" alt="" width="36" height="36">Anki Agent</a>
+    <nav aria-label="Project"><a href="https://github.com/ajy25/anki-agent">GitHub <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main id="main">
+    <h1>How to connect an AI assistant to Anki</h1>
+    <p class="intro">Anki Agent is a local Anki MCP server. It uses the Model Context Protocol to let ChatGPT Work, Claude Code or Codex search your flashcards and check your progress.</p>
+    <section>
+      <h2>Connect your collection</h2>
+      <p>Sync the profile you want to study on this computer and quit Anki. Your assistant needs to be able to run a local MCP server. A browser-only chat can’t start the server on your computer. The standard setup works without AnkiConnect, Anki Agent Desktop or a separate API key.</p>
+      <p>Use the setup prompt below in a client with terminal access. If you only want to search, ask it to add <code>--read-only</code>. You can skip the optional semantic index and search by keyword or tag right away.</p>
+      <div class="actions">
+        <a class="primary" href="./#mcp">Get the setup prompt</a>
+        <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#quick-start">Manual setup by client</a>
+      </div>
+    </section>
+    <section>
+      <h2>Check which deck your assistant can see</h2>
+      <p>Reconnect your client and start with a question that only needs counts. Read-only access prevents edits, but your assistant can still receive the notes and images it requests.</p>
+      <blockquote>Check collection_status. Which decks are in scope, how many notes can you see and are edits enabled? Leave my collection unchanged and omit card text.</blockquote>
+      <p>If the count looks low, check the selected profile and deck before adding cards. A single note can generate several cards, so compare the result with the note count in Anki’s browser.</p>
+    </section>
+    <section>
+      <h2>Turn lecture notes into Anki flashcards</h2>
+      <p>Paste the learning objectives and the relevant lecture excerpt into your assistant. Ask it to look for existing cards first so you can spend your time on gaps.</p>
+      <blockquote>For each objective, find up to three matching Anki notes. Show their IDs and explain what each covers. Draft one question and answer for each missing idea, citing the lecture slide. Flag anything the slides don’t support. Stop before making changes.</blockquote>
+      <p>Check the proposed answers and destination deck. If you enabled edits, ask for a preview and approve only the changes you want. Keep Anki closed while applying them, then reopen and sync.</p>
+    </section>
+    <section>
+      <h2>Find cards for missed questions</h2>
+      <p>If your deck uses question IDs as tags, paste a list of IDs. Separate exact tag matches from topic matches so you can see which questions still need review.</p>
+      <blockquote>Group matching notes by question ID. Count each note once, flag suspended cards and list IDs with no matching tag. Show related cards separately. Don’t move or unsuspend anything.</blockquote>
+      <p><a href="./#demo">Watch the MCP demo</a> · <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">More Anki workflows</a></p>
+    </section>
+  </main>
+  <footer>
+    <a href="./">Anki Agent home</a>
+    <a href="anki-ai-tutor.html">AI tutor for Mac</a>
+    <a href="https://github.com/ajy25/anki-agent">Source code on GitHub</a>
+  </footer>
+</body>
+</html>

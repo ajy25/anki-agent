@@ -27,6 +27,16 @@ h1 { font-size: clamp(32px, 4.3vw, 46px); margin: 44px 0 12px; }
 h2 { font-size: clamp(24px, 3vw, 30px); }
 p { margin: 12px 0; }
 .intro { color: var(--muted); font-size: 18px; max-width: 64ch; text-wrap: pretty; }
+.study-guide { max-width: 790px; }
+.study-guide section { margin: 32px 0; }
+.study-guide blockquote {
+  background: var(--tint);
+  border-left: 3px solid var(--accent);
+  font: inherit;
+  margin: 16px 0;
+  padding: 14px 20px;
+}
+.study-guide footer { border-top: 1px solid var(--line); padding-top: 20px; }
 .products, .guide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .products { gap: 20px; margin: 30px 0 44px; }
 .mcp { --accent: #08685f; --tint: #f0faf7; --edge: #c8e5dd; }

@@ -1,11 +1,15 @@
-# Anki Agent
+# Anki Agent | Anki MCP server and AI tutor for Mac
 
-Anki Agent offers **two independent products**. Sync Anki on your computer, then install either one or use both.
+[Anki Agent](https://ajy25.github.io/anki-agent/) lets you search your Anki flashcards, check study progress and create decks from lecture notes. Connect ChatGPT Work, Claude Code or Codex to your collection with the local MCP server, or ask the Mac AI tutor a question and open the cards it cites.
+
+Sync Anki on your computer, then install either product or use both.
 
 | Product | Where you study | Get started |
 | --- | --- | --- |
 | **Anki Agent MCP** | In your own AI assistant. Search cards, check progress and build decks from lecture notes. | [Install with an assistant](#install-with-an-assistant) |
 | **Anki Agent Desktop** | In a Mac app. Browse search results and ask a tutor that cites your cards. | [Download for Mac](https://ajy25.github.io/anki-agent/#download) · [Install with an assistant](#install-desktop-with-an-assistant) |
+
+[How to connect an AI assistant to Anki](https://ajy25.github.io/anki-agent/anki-mcp-server.html) · [How to study with the Anki AI tutor](https://ajy25.github.io/anki-agent/anki-ai-tutor.html)
 
 ## Demos
 
