@@ -10,5 +10,7 @@ Anki Agent.app/
 CLAUDE.md
 dist/
 build/
+# Local research project, maintained separately from Anki Agent.
+/benchmarks/ankibench/
 packaging/AppIcon.icns
 .DS_Store

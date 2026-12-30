@@ -5,6 +5,7 @@ import importlib
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import threading
 
 from flask import Flask, jsonify, render_template, request
@@ -13,7 +14,7 @@ from werkzeug.wsgi import ClosingIterator
 from .index_cleanup import clean_stale_indexes
 from .settings import SettingsStore, discover_profiles
 from .providers import PROVIDERS, desktop_provider
-from .parse import list_anki_decks, looks_like_anki_collection
+from .parse import desktop_source, list_anki_decks, looks_like_anki_collection
 
 
 def validate_key(key: str, provider: str = "openrouter") -> None:
@@ -48,9 +49,15 @@ def collection_decks(raw: str) -> tuple[Path, list[str]]:
     if not looks_like_anki_collection(path):
         raise ValueError("This is not an Anki collection. Choose your profile's collection.anki2 file.")
     try:
-        decks = list_anki_decks(path, include_subdecks=True)
-    except Exception:
-        raise ValueError("Could not read this Anki collection. Try syncing Anki, then choose it again.") from None
+        with desktop_source(path) as source:
+            decks = list_anki_decks(source, include_subdecks=True)
+    except PermissionError as exc:
+        raise ValueError("Anki Agent needs access to the collection or its local cache. Check folder permissions and click Refresh.") from exc
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorname", "SQLite error")
+        raise ValueError(f"Could not read the deck list ({code}). Check your Anki profile and click Refresh.") from exc
+    except OSError as exc:
+        raise ValueError(f"Could not open the collection or Live snapshot ({exc.strerror}). Click Refresh.") from exc
     return path, decks
 
 

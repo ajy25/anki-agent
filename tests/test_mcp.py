@@ -291,6 +291,14 @@ class SetupTests(unittest.TestCase):
         self.source.touch()
         self.args = argparse.Namespace(collection=None, profile=None, deck=None, cache_dir=None)
 
+    def test_setup_rejects_live_tools_outside_requested_permissions(self):
+        from ankiagent.live import READS, CONTROLS
+        from ankiagent.mcp_setup import verify_live_tools
+        for live, editing, names in ((False, True, READS), (False, False, CONTROLS),
+                                     (True, False, READS + CONTROLS), (True, True, READS)):
+            with self.subTest(live=live, editing=editing), self.assertRaisesRegex(ValueError, "Live tools"):
+                verify_live_tools(set(names), live=live, editing=editing)
+
     def test_index_options_are_opt_in_and_never_become_server_build_flags(self):
         from ankiagent import mcp_setup
         import install_mcp

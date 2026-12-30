@@ -75,6 +75,7 @@ class RetrievalService:
         self._rebuild = rebuild
         self._ready = False
         self.edits_enabled = False
+        self.live = False
         self.vectors = None
         self._lock = threading.Lock()
 
@@ -92,7 +93,7 @@ class RetrievalService:
                 if self._rebuild or ingest.needs_rebuild(self.db_path, source, self.deck_scope):
                     if source.suffix.lower() == ".anki2" and not looks_like_anki_collection(source):
                         raise ValueError("Invalid collection.anki2. Open Anki and sync the selected profile.")
-                    result = ingest.build(source, self.db_path, self.deck_scope or None)
+                    result = ingest.build(source, self.db_path, self.deck_scope or None, live=self.live)
                     count = result["notes"]
                     print(f"Indexed {count:,} {'note' if count == 1 else 'notes'} for MCP.", file=sys.stderr)
             elif self._rebuild or refresh or not self.db_path.is_file():
@@ -137,6 +138,7 @@ class RetrievalService:
                 "source_changed": (json.loads(meta.get("source_signature") or "{}") !=
                                    source_signature(self.collection_path)) if source_exists else None,
                 "collection_writes": self.edits_enabled,
+                "live_enabled": self.live,
                 "native_workspace": bool(getattr(self, "native_available", False) and
                                          source_exists and self.collection_path.suffix == ".anki2"),
                 "vector_search": vectors,

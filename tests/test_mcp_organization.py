@@ -184,6 +184,23 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(desktop_collection.snapshot(self.source, card_ids=[cid]).cards[cid]["suspended"],
                                  expected)
 
+    async def test_desktop_undo_rejects_reused_target_path(self):
+        from ankiagent import ingest, organize, desktop_collection
+        env = {"ANKIAGENT_DATA_DIR": str(self.root / "desktop"), "ANKIAGENT_ANKI_PYTHON": self.python}
+        cid = self.states()[0][0]
+        nids = [desktop_collection.snapshot(self.source, card_ids=[cid]).cards[cid]["nid"]]
+        with (patch.dict(os.environ, env), patch.object(ingest, "DECK_PATH", self.source),
+              patch.object(ingest, "DECK_NAME", "Study"), patch.object(organize, "_sync_cache")):
+            target = "Study::New"
+            plan = organize.preview_move(nids, target)
+            moved = await asyncio.to_thread(organize.move_notes, nids, target, preview_id=plan["preview_id"])
+            await self.replace_target()
+            before = self.states()
+            with self.assertRaisesRegex(ValueError, "different deck"):
+                organize.undo_move(moved["id"])
+            self.assertEqual(before, self.states())
+            self.assertEqual(organize.list_moves()[0]["status"], "done")
+
     async def test_desktop_refuses_locked_collection(self):
         from ankiagent import desktop_collection
         before = self.states()
@@ -228,9 +245,9 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         import ankiagent.mcp_organize as organize
         worker = self.root / "worker.py"
         worker.write_text(organize.WORKER.read_text().replace(
-            "            col.set_deck(ids, did)",
+            "            resets.update(move_cards(col, ids, did, lambda: col.merge_undo_entries(anchor)))",
             "            if name.endswith('Neuro'): raise ValueError('injected failure')\n"
-            "            col.set_deck(ids, did)"))
+            "            resets.update(move_cards(col, ids, did, lambda: col.merge_undo_entries(anchor)))"))
         service = RetrievalService(self.root / "cache" / "anki.db", self.source, deck_scope="Study")
         organizer = Organizer(service, self.python)
         plan = organizer.preview_deck_moves("Study", [
@@ -242,6 +259,79 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before, self.states())
         self.assertEqual(CollectionViews(service).browse_decks()["total"], 0)
         self.assertEqual(organizer.deck_change_history()["changes"][0]["status"], "rolled_back")
+
+    async def test_native_move_preserves_flags_and_checks_deck_identity_on_undo(self):
+        import ankiagent.mcp_organize as organize
+
+        organizer = Organizer(RetrievalService(self.root / "cache" / "anki.db", self.source,
+                                               deck_scope="Study"), self.python)
+        rule = TagRule(tag_prefix="FA::Renal", destination="Study::New")
+        def move():
+            plan = organizer.preview_deck_moves("Study", [rule], create_missing_decks=True)
+            return organizer.apply_deck_moves(plan["preview_id"], 1, True)
+
+        worker = self.root / "worker.py"
+        worker.write_text(organize.WORKER.read_text().replace(
+            "        col.set_deck(native, did)",
+            "        col.set_deck(native, did)\n        col.set_user_flag_for_cards(3, native)"))
+        with patch.object(organize, "WORKER", worker), self.assertRaisesRegex(ValueError, "rolled_back.*flags"):
+            await asyncio.to_thread(move)
+        with closing(sqlite3.connect(self.source.as_uri() + "?mode=ro", uri=True)) as con:
+            self.assertEqual(con.execute("select sum(flags) from cards").fetchone(), (0,))
+
+        moved = await asyncio.to_thread(move)
+        # The same card is still at the destination path, now in a different deck.
+        await self.replace_target()
+        with self.assertRaisesRegex(ValueError, "Deck identity changed"):
+            organizer.preview_undo_deck_moves(moved["change_id"])
+
+    async def replace_target(self):
+        await asyncio.to_thread(subprocess.run, [self.python, "-I", "-c", """
+from anki.collection import Collection
+import sys
+c = Collection(sys.argv[1])
+try:
+    c.decks.rename(c.decks.id_for_name("Study::New"), "Study::Moved")
+    replacement = c.decks.add_normal_deck_with_name("Study::New")
+    c.set_deck(c.find_cards("deck:Study::Moved"), replacement.id)
+finally:
+    c.close()
+""", str(self.source)], check=True, timeout=30)
+
+    async def test_fsrs_reset_does_not_mask_a_due_date_change(self):
+        import ankiagent.mcp_organize as organize
+        subprocess.run([self.python, "-I", "-c", """
+import sys
+from anki.collection import Collection
+col = Collection(sys.argv[1])
+try:
+    col.set_config("fsrs", True)
+    card = col.get_card(col.find_cards("tag:FA::Renal")[0])
+    card.start_timer()
+    col.sched.answerCard(card, 4)
+    deck = col.decks.get(col.decks.add_normal_deck_with_name("Study::Other").id)
+    deck["desiredRetention"] = 86
+    col.decks.update_dict(deck)
+finally:
+    col.close()
+""", str(self.source)], check=True, timeout=30)
+        worker = self.root / "worker.py"
+        worker.write_text(organize.WORKER.read_text().replace(
+            "        col.set_deck(native, did)",
+            """        col.set_deck(native, did)
+        card = col.get_card(native[0])
+        assert card.memory_state is None and card.id in resets
+        card.due += 1
+        col.update_card(card)"""))
+        organizer = Organizer(RetrievalService(self.root / "cache" / "anki.db", self.source,
+                                               deck_scope="Study"), self.python)
+        plan = organizer.preview_deck_moves("Study", [
+            TagRule(tag_prefix="FA::Renal", destination="Study::Other")])
+        before = self.states()
+        with patch.object(organize, "WORKER", worker), self.assertRaisesRegex(
+                ValueError, "rolled_back.*Unexpected scheduling change"):
+            await asyncio.to_thread(organizer.apply_deck_moves, plan["preview_id"], 1, True)
+        self.assertEqual(self.states(), before)
 
     async def test_setup_without_existing_environment_or_saved_profile(self):
         import sys

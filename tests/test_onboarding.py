@@ -1,5 +1,5 @@
 """First-run setup without real credentials, user decks, or network calls."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import importlib
 import json
 import os
@@ -86,6 +86,39 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(discover_profiles(self.root)[0]["name"], "User 1")
         result = self.post("decks", {"path": str(self.collection)})
         self.assertEqual(result.get_json()["decks"], ["Default", "Study", "Study::GI"])
+
+    def test_open_profile_does_not_need_a_live_snapshot_to_list_decks(self):
+        with closing(sqlite3.connect(self.collection)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("INSERT INTO decks VALUES (4,'Recent')")
+            writer.commit()
+            with patch("ankiagent.live.readable", side_effect=AssertionError("unexpected snapshot")):
+                result = self.post("decks", {"path": str(self.collection)})
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("Recent", result.get_json()["decks"])
+
+    def test_exclusive_lock_uses_live_but_keeps_original_profile(self):
+        snapshot = self.root / "snapshot.anki2"
+        snapshot.write_bytes(self.collection.read_bytes())
+        with closing(sqlite3.connect(self.collection)) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            with patch("ankiagent.live.readable", return_value=nullcontext(snapshot)) as live:
+                source, decks = collection_decks(str(self.collection))
+            live.assert_called_once_with(self.collection.resolve())
+            self.assertEqual(source, self.collection.resolve())
+            self.assertIn("Study::GI", decks)
+            with patch("ankiagent.live.readable", return_value=nullcontext(source)):
+                result = self.post("decks", {"path": str(self.collection)})
+            self.assertEqual(result.status_code, 400)
+            self.assertIn("locked", result.get_json()["error"])
+
+    def test_missing_table_does_not_trigger_live_or_blame_sync(self):
+        with closing(sqlite3.connect(self.collection)) as writer:
+            writer.execute("DROP TABLE decks")
+        with patch("ankiagent.live.readable", side_effect=AssertionError("unexpected snapshot")):
+            result = self.post("decks", {"path": str(self.collection)})
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("SQLITE_ERROR", result.get_json()["error"])
 
     def test_save_stores_key_only_in_vault_and_starts_background_preparation(self):
         with patch.object(self.manager, "prepare") as prepare:

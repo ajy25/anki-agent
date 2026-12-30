@@ -60,7 +60,7 @@ class AmbientTests(unittest.TestCase):
         self.assertEqual(result.status_code, 403)
         for event, expected in [(self.event, "legacy"), ({"phase": "idle"}, "legacy"),
                                 (dict(self.event, protocol=2), "legacy"),
-                                (dict(self.event, protocol=3), "connected"), ({"phase":"idle", "protocol":3}, "connected"),
+                                (dict(self.event, protocol=3), "ambient_only"), (dict(self.event, protocol=4), "connected"), ({"phase":"idle", "protocol":4}, "connected"),
                                 ({"phase": "unknown"}, "missing")]:
             with self.subTest(event=event), patch.object(ambient, "_indexed_card") as lookup:
                 receiver, sender = socket.socketpair()
@@ -197,9 +197,10 @@ class AmbientTests(unittest.TestCase):
     def test_addon_starts_mid_review_and_marks_repeat_presentations(self):
         response = self.client.get("/api/ambient/addon")
         with ZipFile(BytesIO(response.data)) as bundle:
-            self.assertEqual(set(bundle.namelist()), {"__init__.py", "manifest.json"})
+            self.assertEqual(set(bundle.namelist()), {"__init__.py", "manifest.json", "live.py", "live_addon.py",
+                                                      "native_workspace.py", "native_material.py", "native_moves.py"})
             self.assertEqual(json.loads(bundle.read("manifest.json"))["package"], "ankiagent_ambient")
-            self.assertEqual(json.loads(bundle.read("manifest.json"))["human_version"], "1.2")
+            self.assertEqual(json.loads(bundle.read("manifest.json"))["human_version"], "1.8.0")
             source = bundle.read("__init__.py")
         hooks = NS(reviewer_did_show_question=[], reviewer_did_show_answer=[], reviewer_did_answer_card=[],
                    reviewer_will_end=[], profile_will_close=[])
@@ -243,5 +244,5 @@ class AmbientTests(unittest.TestCase):
         self.assertNotEqual(events[0]["review"], events[4]["review"])
         self.assertNotIn("next", events[5])
         self.assertNotIn("next", events[6])
-        self.assertEqual(events[7], {"phase": "idle", "protocol": 3})
+        self.assertEqual(events[7], {"phase": "idle", "protocol": 4})
         self.assertNotIn("text", json.dumps(events))

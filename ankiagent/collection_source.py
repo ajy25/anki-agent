@@ -3,7 +3,8 @@ from contextlib import closing, contextmanager
 import sqlite3
 
 from .ingest import source_signature
-from .parse import looks_like_anki_collection
+from .parse import looks_like_anki_collection, read_collection as connect
+from .live import readable
 
 
 def inside(name: str, parent: str) -> bool:
@@ -16,12 +17,12 @@ def fingerprint(path):
 
 
 @contextmanager
-def read_collection(path, scope=""):
+def read_collection(path, scope="", *, live=False):
     if not looks_like_anki_collection(path):
         raise ValueError("A local collection.anki2 is required. TSV and offline indexes are unsupported here.")
     before = fingerprint(path)
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+        with readable(path, live) as source, closing(connect(source)) as con:
             con.row_factory = sqlite3.Row
             con.execute("PRAGMA query_only=ON")
             con.execute("BEGIN")

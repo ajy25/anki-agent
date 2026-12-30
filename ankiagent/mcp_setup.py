@@ -46,6 +46,8 @@ def parse_args():
         parser.error("--index selects its own search provider. Omit separate semantic search flags.")
     if args.replace_codex and not args.codex:
         parser.error("--replace-codex requires --codex.")
+    if args.live and sys.platform not in ("darwin", "linux"):
+        parser.error("Anki Agent Live requires macOS or Linux. Omit --live for standard MCP setup.")
     return args
 
 
@@ -58,6 +60,8 @@ def client_config(args, *, source=None):
         cache = scoped_cache(cache, path, deck)
     print(f"Selected {path}", file=sys.stderr)
     flags = [str(ROOT / "run_mcp.py"), "--collection", str(path), "--deck", deck, "--cache-dir", str(cache)]
+    if getattr(args, "live", False):
+        flags.append("--live")
     if getattr(args, "local_semantic_search", False):
         flags.append("--local-semantic-search")
     elif getattr(args, "semantic_search", False):
@@ -70,6 +74,17 @@ def client_config(args, *, source=None):
         if runtime:
             flags.extend(["--anki-python", native_runtime(runtime)])
     return {"command": sys.executable, "args": flags}
+
+
+def verify_live_tools(tools, *, live, editing):
+    """Reject a mismatched server before registering it with the client."""
+    from .live import READS, CONTROLS
+
+    expected = set(READS) if live else set()
+    if live and editing:
+        expected.update(CONTROLS)
+    if tools.intersection(READS + CONTROLS) != expected:
+        raise ValueError("Live tools differ from the requested access. Check the server version.")
 
 
 async def verify(config):
@@ -95,6 +110,8 @@ async def verify(config):
             editing = "--enable-edits" in config["args"]
             change_tools = {"apply_deck_moves", "preview_undo_deck_moves", "deck_change_history",
                             "apply_changes", "preview_undo", "change_history"}
+            live = "--live" in config["args"]
+            verify_live_tools(tools, live=live, editing=editing)
             if editing:
                 required.update(change_tools)
             elif tools & change_tools:
@@ -106,7 +123,8 @@ async def verify(config):
             result = await client.call_tool("collection_status", {})
             if result.isError:
                 raise ValueError(result.content[0].text)
-            if result.structuredContent.get("collection_writes") is not editing:
+            if (result.structuredContent.get("collection_writes") is not editing
+                    or result.structuredContent.get("live_enabled") is not live):
                 raise ValueError("Server permissions differ from the requested access.")
             return len(tools), result.structuredContent
 
@@ -234,6 +252,34 @@ def build_index(service, provider, plan):
     print(f"Indexed {result['indexed']:,} notes. Skipped {result['skipped']:,} without text.", file=sys.stderr)
 
 
+def prepare_live_addon():
+    """Stage the shared add-on without installing it or changing Anki preferences."""
+    from .addon_package import ADDON_NAME, addon_package
+
+    package = addon_package()
+    folder = ROOT / "build"
+    folder.mkdir(exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix="live-", dir=folder)) / ADDON_NAME
+    with path.open("xb") as out:
+        out.write(package)
+    return path
+
+
+def live_instructions(path):
+    print(
+        "\nFinish Anki Agent Live setup\n"
+        "1. Open Anki. If Tools → Anki Agent Live is missing, choose Tools → Add-ons → "
+        "Install from file, select the file below, confirm and restart Anki.\n"
+        f"   {path}\n"
+        "2. Open the selected profile. Make sure Tools → Anki Agent Live is checked. "
+        "Anki remembers this for the profile on this computer.\n"
+        "3. Leave Anki open. Restart your MCP client. For ChatGPT Work, fully quit and reopen ChatGPT.\n"
+        "4. In a new chat, ask “Check collection_status and get_reviewer_state without reading my cards. "
+        "Are live_enabled and connected both true?” An idle reviewer is connected.",
+        file=sys.stderr,
+    )
+
+
 def main():
     args = parse_args()
     if args.save_openrouter_key:
@@ -270,9 +316,11 @@ def main():
         print(WHY_INDEX, "Use --index preview during setup to compare local and OpenRouter options.",
               file=sys.stderr)
     if status["collection_writes"]:
-        print("Card, deck and note editing enabled. Review each preview before approving. Quit Anki before applying.", file=sys.stderr)
+        print("Card, deck and note editing enabled. Review each preview before approving. " +
+              ("Pause reviews with Live enabled, or quit Anki." if args.live else "Quit Anki before applying."), file=sys.stderr)
     else:
         print("Collection writes disabled.", file=sys.stderr)
+    addon = prepare_live_addon() if args.live else None
     if args.claude:
         register_claude(config)
     elif args.antigravity or args.antigravity_config:
@@ -283,7 +331,9 @@ def main():
     else:
         print("Merge this entry into your client's local MCP configuration and reconnect.", file=sys.stderr)
         print(json.dumps({"mcpServers": {"ankiagent": config}}, indent=2))
-    if status["card_states_available"]:
+    if addon:
+        live_instructions(addon)
+    elif status["card_states_available"]:
         print('Try asking “How many mature Anki cards do I have, excluding suspended cards?”', file=sys.stderr)
     else:
         print('Search is ready. For card statistics, select a native collection.anki2.', file=sys.stderr)

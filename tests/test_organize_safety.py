@@ -2,7 +2,6 @@
 
 All Anki calls use stateful fakes. No real collection or provider is contacted.
 """
-import json
 import os
 from pathlib import Path
 import tempfile

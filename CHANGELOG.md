@@ -2,6 +2,23 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
+## [1.8.0](https://github.com/ajy25/anki-agent/releases/tag/v1.8.0) — 2026-12-30
+
+### Anki Agent MCP
+
+- Add `--live` to a local STDIO connection to ask about the current card, recent grades or Browser selection. Read-only connections get four Live reads. Editing connections also get six controls. [Set up Live](docs/LIVE.md) on macOS or Linux.
+- [Rename up to 500 decks](docs/MCP_WORKFLOWS.md#rename-multiple-decks) with one preview, approval and undo. With Live connected, approved batches run inside Anki after you pause reviews and close editors.
+- Move cards across study presets while keeping due dates, intervals, flags and review history. Matching FSRS settings preserve memory estimates. When settings differ, Anki can rebuild them from review history.
+- Undo checks the deck IDs saved with new moves and renames. If another deck takes the original name, Anki Agent refuses to restore cards to the replacement.
+
+### Anki Agent Desktop
+
+- Open **Tutor → Live** to follow the displayed card, start a deck, flip, grade, flag, check recent grades, undo or open the Browser. Search moves and undo support the same open-collection workflow and deck checks as MCP.
+- Desktop checks the profile and deck before reusing a cached index when the collection is unavailable. A damaged index signature triggers a rebuild when the source is available.
+- Older Ambient add-ons can start a session while an update is available. Live refreshes the displayed card after edits and undo.
+
+**Upgrading to Live?** Install or update the shared add-on from **Tutor → Ambient**, restart Anki and check **Tools → Anki Agent Live** in the intended profile. Ambient and Live work independently. Standard MCP still works with Anki closed and no add-on.
+
 ## [1.7.1](https://github.com/ajy25/anki-agent/releases/tag/v1.7.1) — 2026-12-27
 
 ### Anki Agent Desktop

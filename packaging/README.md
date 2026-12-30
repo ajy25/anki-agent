@@ -4,7 +4,7 @@ This page is for maintainers. For installation, see [Mac setup](../docs/MAC_SETU
 
 ## Release preparation
 
-The source version is **1.7.1**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
+The source version is **1.8.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.
 
 Use [Mac release draft](../docs/CI_CD.md#prepare-a-release) on `main` with the version from `VERSION` prefixed by `v`. The workflow builds from the selected commit with pinned packages. Keep locally built previews separate. The Apple silicon preview has an ad-hoc signature and lacks Apple notarization.
 
@@ -14,7 +14,9 @@ Check both first-run paths with a test profile. Leave **Set up Ambient Tutor nex
 
 Also test an upgrade from the previous release with a saved key, profile and deck. Verify the version and local search without starting a paid session. Check the toolbar resets for a new chat and a new Ambient session using a test account.
 
-For an Ambient upgrade, check the prompt to update the add-on to 1.2. With a test profile and mocked replies, confirm that showing a question starts work on at most one future card. Each reply should stay hidden until its own flip. Turn off **Prepare one card ahead** and verify that the preference survives a restart. Check that **Again** reuses a completed explanation and **Good** clears it.
+For an Ambient upgrade, check the prompt to update the add-on to 1.8.0. With a test profile and mocked replies, confirm that showing a question starts work on at most one future card. Each reply should stay hidden until its own flip. Turn off **Prepare one card ahead** and verify that the preference survives a restart. Check that **Again** reuses a completed explanation and **Good** clears it.
+
+On a disposable Anki profile, run the [Live checks](../docs/LIVE.md) with the actual Anki GUI. Verify that Live starts off, follows the current side, refuses a stale grade, supports grade undo, filters Browser selection and applies a previewed move. Close the profile and check the session disappears. Verify a second profile starts off. Reopen the first profile and verify a fresh session starts automatically. Uncheck Live, restart Anki, confirm Live stays off and repeat a move with Anki closed. Confirm read-only MCP never exposes controls.
 
 After publishing, refresh the [website](../docs/WEBSITE.md) and check the public download while signed out.
 

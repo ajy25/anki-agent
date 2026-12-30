@@ -20,7 +20,7 @@ def tag_levels(tags: str) -> set[str]:
 
 
 def read_source(service):
-    return read_collection(service.collection_path, service.deck_scope or "")
+    return read_collection(service.collection_path, service.deck_scope or "", live=getattr(service, "live", False))
 
 
 class CollectionViews:

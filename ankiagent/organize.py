@@ -4,7 +4,7 @@ Search supplies a list of note IDs. The user selects a destination and
 reviews the preview before confirming. Each card's original deck is saved
 before the move so it can be restored later.
 
-Confirmed changes use the isolated native Anki worker.
+Confirmed changes use the enabled live add-on or the isolated native worker.
 """
 
 from __future__ import annotations
@@ -305,19 +305,22 @@ def move_notes(nids: list[int], target: str, *, preview_id: str | None = None, l
         if not to_move:
             return {"id": None, "moved": 0, "already_in_target": already, "target": target}
         move_id = uuid.uuid4().hex[:12]
+        involved = {deck for _, _, deck in to_move} | {target}
         entry = {
             "id": move_id, "created": int(time.time()), "target": target,
             "label": str(label)[:200], "status": "pending", "collection": collection,
             # [card id, note id, original deck] — enough to restore exactly.
             "cards": [list(c) for c in to_move],
             "guids": {str(nid): view.cards[cid]["guid"] for cid, nid, _ in to_move},
+            "deck_guard": {name: view.deck_ids[name] for name in involved if name in view.deck_ids},
         }
         # Log BEFORE writing so even a crash mid-move can be undone.
         _write_history(_read_history() + [entry])
         actual = {cid: target for cid, _, _ in to_move}
         try:
-            anki.apply(view, actual)
-            _update_entry(move_id, status="done")
+            # The worker also knows the ID of a newly created target deck.
+            guard = anki.apply(view, actual)
+            _update_entry(move_id, status="done", deck_guard=guard or entry["deck_guard"])
         except anki.CollectionError:
             _write_history([e for e in _read_history() if e["id"] != move_id])
             raise
@@ -347,6 +350,7 @@ def undo_move(move_id: str) -> dict:
             return _undo_card_action(entry)
         cards = [(int(c), int(n), str(d)) for c, n, d in entry["cards"]]
         view = anki.snapshot(Path(entry["collection"]), card_ids=[c for c, _, _ in cards])
+        guard = entry.get("deck_guard", {})
         updates = {}
         decks_by_nid: dict[int, set[str]] = {}
         for cid, nid, original in cards:
@@ -357,6 +361,9 @@ def undo_move(move_id: str) -> dict:
             if card["from"] == entry["target"]:
                 if original not in view.decks:
                     raise ValueError(f"Original deck {original} is missing. Restore it before undoing.")
+                if any(name in guard and guard[name] != view.deck_ids.get(name)
+                       for name in (original, entry["target"])):
+                    raise ValueError("A different deck now uses the same name. Cannot safely undo this move.")
                 updates[cid] = original
             decks_by_nid.setdefault(nid, set()).add(updates.get(cid, card["from"]))
         _restore(entry, view, updates)

@@ -40,6 +40,22 @@ class IndexStartupTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as cache:
             return cache.execute(sql).fetchall()
 
+    def test_missing_source_cannot_reuse_a_cache_from_another_profile_or_deck(self):
+        other = self.path.parent / "other" / "collection.anki2"
+        self.assertTrue(ingest.needs_rebuild(self.db, other, "Study"))
+        with patch.object(ingest, "source_signature", return_value={}):
+            self.assertTrue(ingest.needs_rebuild(self.db, self.path, "Other"))
+            self.assertFalse(ingest.needs_rebuild(self.db, self.path, "Study"))
+
+    def test_startup_repairs_broken_signature_without_rebuilding_unchanged_notes(self):
+        for sql in ("UPDATE meta SET value='{' WHERE key='source_signature'",
+                    "DELETE FROM meta WHERE key='source_signature'"):
+            with self.subTest(sql=sql):
+                with closing(sqlite3.connect(self.db)) as cache, cache:
+                    cache.execute(sql)
+                self.assertIsNone(ingest.ensure_built())
+                self.assertFalse(ingest.needs_rebuild(self.db, self.path, "Study"))
+
     def test_review_updates_scoped_states_and_leaves_text_index_and_collection_alone(self):
         before = self.read("SELECT * FROM notes_fts")
         with self.writer:
@@ -58,6 +74,14 @@ class IndexStartupTests(unittest.TestCase):
         self.assertEqual(signature, json.loads(dict(self.read("SELECT * FROM meta"))["source_signature"]))
         with patch.object(ingest, "read_collection", side_effect=AssertionError("rescanned unchanged deck")):
             self.assertIsNone(ingest.ensure_built())
+
+    def test_desktop_refresh_and_rebuild_work_when_live_is_busy(self):
+        with patch("ankiagent.live.readable", side_effect=AssertionError("unexpected snapshot")):
+            with self.writer:
+                self.writer.execute("UPDATE cards SET reps=4 WHERE id=20")
+            self.assertIsNone(ingest.ensure_built())
+            self.assertEqual(self.read("SELECT reviews FROM card_states WHERE card_id=20"), [(4,)])
+            self.assertEqual(ingest.ensure_built(force=True)["notes"], 1)
 
     def test_concurrent_write_remains_visible_as_a_later_change(self):
         with self.writer:

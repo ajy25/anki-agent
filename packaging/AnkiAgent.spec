@@ -12,7 +12,8 @@ for package in ("flask", "httpx", "openai", "python-dotenv", "bleach", "pywebvie
     notices.extend(copy_metadata(package))
 analysis = Analysis([str(root / "desktop_entry.py")], pathex=[str(root)], binaries=[],
     datas=[(str(root / "ankiagent" / "native_moves.py"), "ankiagent"),
-           (str(root / "ankiagent" / "ambient_addon.py"), "ankiagent"),
+           *[(str(root / "ankiagent" / filename), "ankiagent") for filename in
+             ("ambient_addon.py", "live.py", "live_addon.py", "native_workspace.py", "native_material.py")],
            (str(root / "ankiagent" / "templates"), "ankiagent/templates"),
            (str(root / "ankiagent" / "static"), "ankiagent/static"), *notices],
     hiddenimports=["ankiagent.app", "ankiagent.ingest", "ankiagent.llm", "ankiagent.search",

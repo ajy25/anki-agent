@@ -7,14 +7,24 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import secrets
 import sys
 import unicodedata
 
 from anki.collection import Collection
 
 # -I excludes the script directory. Only load helpers beside this installed script.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from native_moves import save, check_source, verified_backup
+if __package__:
+    from .native_moves import (
+        check_source, chunks, digest, move_cards, save, schedule, verified_backup, verify_schedule,
+    )
+    from . import native_material
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from native_moves import (
+        check_source, chunks, digest, move_cards, save, schedule, verified_backup, verify_schedule,
+    )
+    import native_material
 
 
 def require(ok, reason):
@@ -34,10 +44,6 @@ def levels(tags):
             result.add(tag)
             tag = tag.rpartition("::")[0]
     return result
-
-
-def digest(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def valid_tags(tags):
@@ -87,13 +93,14 @@ class Session:
         self.today = col.sched.today
         self.cutoff = col.sched.day_cutoff
         self.new = set()
+        self.rename_paths = None
         self.skipped = Counter()
         self.conflicts = []
         self.siblings = set()
         self.media = {}
         require(not self.scope or self.scope in self.normal, "Expected a normal configured deck.")
 
-    def destination(self, name, create):
+    def validate_path(self, name):
         parts = name.split("::")
         require(
             inside(name, self.scope)
@@ -103,6 +110,10 @@ class Session:
             and unicodedata.normalize("NFC", name) == name,
             "Invalid or out-of-scope destination.",
         )
+        return parts
+
+    def destination(self, name, create):
+        parts = self.validate_path(name)
         for i in range(1, len(parts) + 1):
             path = "::".join(parts[:i])
             if not inside(path, self.scope):
@@ -382,7 +393,62 @@ class Session:
         )
         return dict(cards=cards, notes=notes)
 
+    def rename_plan(self, items):
+        """Resolve original paths to final paths before touching any deck."""
+        targets = {}
+        for op in items:
+            require(op["action"] == "rename", "Submit renames separately from creates and presets.")
+            name, value = op["deck"], op["value"]
+            require(name in self.normal and name != self.scope, "Select a normal deck below the configured root.")
+            require(name not in targets, "Duplicate rename source: " + name)
+            self.validate_path(value)
+            require(name != value, "Deck already has that name: " + name)
+            if self.t["action"] != "reverse":
+                require(not value.casefold().startswith(name.casefold() + "::"), "Cannot nest a deck inside itself.")
+            targets[name] = value
+
+        # An explicit child rename overrides the inherited prefix. Each deck
+        # belongs to exactly one edit, even when a parent is also renamed.
+        children = defaultdict(list)
+        final = {}
+        for did, name in self.decks.items():
+            root = name
+            while root and root not in targets:
+                root = root.rpartition("::")[0]
+            if not root:
+                final[did] = name
+                continue
+            require(name in self.normal, "Cannot rename a subtree containing filtered decks.")
+            final[did] = targets[root] + name[len(root):]
+            self.validate_path(final[did])
+            if root != name:
+                children[root].append(name)
+
+        occupied = {name.casefold() for did, name in self.decks.items() if final[did] == name}
+        for did, path in final.items():
+            if path == self.decks[did]:
+                continue
+            require(path.casefold() not in occupied, "Duplicate or occupied rename destination: " + path)
+            occupied.add(path.casefold())
+        parents = {final[did] for did in self.normal.values()}
+        for value in targets.values():
+            parent = value.rpartition("::")[0]
+            require(not parent or parent in parents, "Missing or filtered destination parent: " + parent)
+
+        self.rename_paths = final
+        edits = []
+        for name, value in targets.items():
+            descendants = sorted(children[name])
+            edit = dict(action="rename", deck=name, before=name, after=value, children=descendants)
+            # Keep single-rename previews compatible with earlier Live add-ons.
+            if len(items) > 1:
+                edit["deck_ids"] = [self.normal[n] for n in [name, *descendants]]
+            edits.append(edit)
+        return dict(decks=edits)
+
     def deck_plan(self):
+        if any(op["action"] == "rename" for op in self.t["items"]):
+            return self.rename_plan(self.t["items"])
         edits = []
         names = set()
         for op in self.t["items"]:
@@ -391,45 +457,20 @@ class Session:
                 self.destination(name, True)
                 continue
             require(name in self.normal, "Select a normal existing deck.")
-            if op["action"] == "rename":
-                require(
-                    len(self.t["items"]) == 1 and name != self.scope and not inside(value, name),
-                    "Rename one subtree at a time, excluding the configured root.",
-                )
-                require(
-                    not self.col.decks.by_name(value), "Destination exists. Preview a card move to merge."
-                )
-                self.destination(value, True)
-                require(self.new == {value}, "Create destination parents separately.")
-                self.new.clear()
-                require(
-                    not any(inside(d, name) and d not in self.normal for d in self.decks.values()),
-                    "Cannot rename a subtree containing filtered decks.",
-                )
-                edits.append(
-                    dict(
-                        action="rename",
-                        deck=name,
-                        before=name,
-                        after=value,
-                        children=sorted(n for n in self.normal if inside(n, name) and n != name),
-                    )
-                )
-            else:
-                require(
-                    value in self.presets.values() or any(x["name"] == value for x in self.configs.values()),
-                    "Unknown preset. Use inspect_collection.",
-                )
-                for path in sorted(self.normal):
-                    if path == name or op["recursive"] and inside(path, name):
-                        require(path not in names, "Overlapping preset requests.")
-                        names.add(path)
-                        if self.preset(path) != value:
-                            edits.append(
-                                dict(action="preset", deck=path, before=self.preset(path), after=value)
-                            )
-                        else:
-                            self.skipped["already_in_place"] += 1
+            require(
+                value in self.presets.values() or any(x["name"] == value for x in self.configs.values()),
+                "Unknown preset. Use inspect_collection.",
+            )
+            for path in sorted(self.normal):
+                if path == name or op["recursive"] and inside(path, name):
+                    require(path not in names, "Overlapping preset requests.")
+                    names.add(path)
+                    if self.preset(path) != value:
+                        edits.append(
+                            dict(action="preset", deck=path, before=self.preset(path), after=value)
+                        )
+                    else:
+                        self.skipped["already_in_place"] += 1
         return dict(decks=edits)
 
 
@@ -437,29 +478,8 @@ def levels_required(rule):
     return {x.casefold() for x in valid_tags([rule["tag_prefix"], *rule["require_prefixes"]])}
 
 
-def chunks(items):
-    ids = sorted(map(int, items))
-    for i in range(0, len(ids), 500):
-        yield ",".join(map(str, ids[i : i + 500]))
-
-
-def schedule(col, ids):
-    # Ignore mod/usn and the three independently editable card attributes. Check every other column.
-    cards, reviews = {}, []
-    for part in chunks(ids):
-        for row in col.db.all(
-            "select id,nid,ord,type,due,ivl,factor,reps,lapses,left,odue,odid,"
-            "flags & ~7,data,queue from cards where id in (" + part + ") order by id"
-        ):
-            cards[row[0]] = row[1:]
-        reviews.extend(col.db.all("select * from revlog where cid in (" + part + ") order by id"))
-    return cards, digest(reviews)
-
-
 def validate_fields(note, expected=None):
-    from native_material import validate_note
-
-    validate_note(note, expected, existing=True)
+    native_material.validate_note(note, expected, existing=True)
 
 
 def plan_changes(s):
@@ -469,16 +489,24 @@ def plan_changes(s):
     elif op == "decks":
         plan = s.deck_plan()
     elif op == "author":
-        from native_material import author
-
-        plan = author(s)
+        plan = native_material.author(s)
     else:
         require(op == "reverse", "Unknown edit.")
         plan = s.t["plan"]
-        for d in plan.get("decks", []):
-            if d["action"] == "rename":
-                require(deck_plan_for_undo(s, d), "Deck subtree changed. Cannot reverse.")
-            else:
+        # A deck may have been moved away and replaced at the same path,
+        # especially when a move left the original source empty.
+        for name, did in s.t.get("deck_guard", {}).items():
+            require(s.normal.get(name) == did, "Deck identity changed. Cannot reverse.")
+        decks = plan.get("decks", [])
+        if any(d["action"] == "rename" for d in decks):
+            reverse = s.rename_plan([dict(d, value=d["after"]) for d in decks])["decks"]
+            for expected, current in zip(decks, reverse):
+                # Older journals tracked subtree names but did not store IDs.
+                if "deck_ids" not in expected:
+                    current.pop("deck_ids", None)
+                require(expected == current, "Deck subtree changed. Cannot reverse.")
+        else:
+            for d in decks:
                 require(
                     s.presets.get(d["deck"]) == d["before"]
                     and d["after"] in [x["name"] for x in s.configs.values()],
@@ -503,15 +531,15 @@ def plan_changes(s):
             for name, value in new["fields"].items():
                 n[name] = value
             if op == "edit":
-                from native_material import safe_change
-
-                safe_change(s, old["fields"], new["fields"])
+                native_material.safe_change(s, old["fields"], new["fields"])
             validate_fields(n, len(siblings[key]))
     deck_ids = set()
     for d in plan.get("decks", []):
         deck_ids.update(s.normal[path] for path in [d["deck"], *d.get("children", [])])
     for part in chunks(deck_ids):
         ids.update(col.db.list("select id from cards where did in (" + part + ")"))
+    if s.rename_paths is not None:
+        s.rename_state = rename_state(col, deck_ids)
     before = schedule(col, ids)
     if op == "reverse":
         require(s.t["guard"] == digest(before), "Scheduling or reviews changed. Undo refused.")
@@ -557,12 +585,37 @@ def plan_changes(s):
     return plan, result, before, siblings
 
 
-def deck_plan_for_undo(self, d):
-    return (
-        d["deck"] in self.normal
-        and not self.col.decks.by_name(d["after"])
-        and sorted(n for n in self.decks.values() if inside(n, d["deck"]) and n != d["deck"]) == d["children"]
+def rename_state(col, deck_ids):
+    """A rename must leave presets, card placement and flags unchanged."""
+    presets = {did: col.decks.get(did)["conf"] for did in deck_ids}
+    cards = []
+    for part in chunks(deck_ids):
+        cards.extend(col.db.all("select id, did, flags from cards where did in (" + part + ") order by id"))
+    return presets, digest(cards)
+
+
+def run_renames(s, edits, checkpoint):
+    # Swaps, chains and nested renames need the old paths freed first.
+    # Detach children first and install final parents first, always by ID.
+    existing = {name.casefold() for name in s.decks.values()}
+    unchanged = {name for did, name in s.decks.items() if s.rename_paths[did] == name}
+    unchanged.add("")
+    dependent = any(
+        d["after"].casefold() in existing
+        or d["after"].rpartition("::")[0] not in unchanged
+        or d["before"].rpartition("::")[0] not in unchanged
+        for d in edits
     )
+    if dependent:
+        prefix = (s.scope + "::" if s.scope else "") + "AnkiAgent-" + secrets.token_hex(12)
+        for i, d in enumerate(sorted(edits, key=lambda d: d["before"].count("::"), reverse=True)):
+            temporary = f"{prefix}-{i}"
+            require(not s.col.decks.by_name(temporary), "Temporary rename path is occupied.")
+            s.col.decks.rename(s.normal[d["before"]], temporary)
+            checkpoint()
+    for d in sorted(edits, key=lambda d: d["after"].count("::")):
+        s.col.decks.rename(s.normal[d["before"]], d["after"])
+        checkpoint()
 
 
 def run_edits(s, plan, checkpoint):
@@ -575,14 +628,16 @@ def run_edits(s, plan, checkpoint):
         s.normal[name] = did
         config = col.decks.config_dict_for_deck_id(did)
         require(config["name"] == s.preset(name), "New deck inherited a different preset.")
-    for d in plan.get("decks", []):
-        deck = col.decks.by_name(d["deck"])
-        if d["action"] == "rename":
-            col.decks.rename(deck["id"], d["after"])
-        else:
+    decks = plan.get("decks", [])
+    if s.rename_paths is not None:
+        run_renames(s, decks, checkpoint)
+    else:
+        for d in decks:
+            deck = col.decks.by_name(d["deck"])
             deck["conf"] = next(k for k, v in s.configs.items() if v["name"] == d["after"])
             col.decks.update_dict(deck)
-        checkpoint()
+            checkpoint()
+    s.fsrs_resets = set()
     groups = defaultdict(list)
     for cid, (a, b) in plan.get("cards", {}).items():
         for field in ("deck", "flag", "suspended"):
@@ -590,8 +645,9 @@ def run_edits(s, plan, checkpoint):
                 groups[field, b[field]].append(int(cid))
     for (attr, value), batch in groups.items():
         if attr == "deck":
-            col.set_deck(batch, s.normal[value])
-        elif attr == "flag":
+            s.fsrs_resets.update(move_cards(col, batch, s.normal[value], checkpoint))
+            continue
+        if attr == "flag":
             col.set_user_flag_for_cards(value, batch)
         elif value:
             col.sched.suspend_cards(batch)
@@ -628,9 +684,7 @@ def run_edits(s, plan, checkpoint):
             and all(c.did == s.normal[item["deck"]] for c in note.cards()),
             "Unexpected card count or template deck override.",
         )
-        from native_material import check_render
-
-        check_render(note)
+        native_material.check_render(note)
         s.added.append(note.id)
 
 
@@ -638,14 +692,14 @@ def verify(s, plan, before, siblings, after):
     side, col = int(after), s.col
     for name in s.new:
         require(bool(col.decks.by_name(name)) == after, "Deck creation mismatch.")
-    for d in plan.get("decks", []):
-        val = d["after"] if after else d["before"]
-        if d["action"] == "rename":
-            for old in [d["deck"], *d["children"]]:
-                require(
-                    col.decks.id_for_name(val + old[len(d["deck"]) :]) == s.normal[old], "Rename mismatch."
-                )
-        else:
+    if s.rename_paths is not None:
+        expected = s.rename_paths if after else s.decks
+        actual = {d.id: d.name for d in col.decks.all_names_and_ids() if inside(d.name, s.scope)}
+        require(expected == actual, "Rename mismatch.")
+        require(rename_state(col, s.rename_state[0]) == s.rename_state, "Rename changed preset or card placement.")
+    else:
+        for d in plan.get("decks", []):
+            val = d["after"] if after else d["before"]
             require(col.decks.config_dict_for_deck_id(s.normal[d["deck"]])["name"] == val, "Preset mismatch.")
     cards = plan.get("cards", {})
     for cid, pair in cards.items():
@@ -657,33 +711,35 @@ def verify(s, plan, before, siblings, after):
             "Field, tag, or sibling card change detected.",
         )
         if after and pair[0]["fields"] != pair[1]["fields"]:
-            from native_material import check_render
-
-            check_render(n)
+            native_material.check_render(n)
     if not after:
         for item in plan.get("add", []):
             require(not col.db.scalar("select 1 from notes where guid=?", item["guid"]), "New note remains.")
-    actual = schedule(col, before[0])
-    require(before[1] == actual[1], "Review history changed.")
-    for cid, old in before[0].items():
-        new = actual[0][cid]
-        pair = cards.get(str(cid))
-        toggled = after and pair and pair[0]["suspended"] != pair[1]["suspended"]
-        require(old[:-1] == new[:-1] and (toggled or old[-1] == new[-1]), "Unexpected scheduling change.")
-    return digest(actual)
+        return verify_schedule(col, before)
+    toggled = {int(cid) for cid, (a, b) in cards.items() if a["suspended"] != b["suspended"]}
+    return verify_schedule(col, before, s.fsrs_resets, toggled)
 
 
-def inverse(plan, guard):
+def inverse(s, plan, guard):
     edits = {}
+    paths = {state["deck"] for pair in plan.get("cards", {}).values() for state in pair}
     for key in ("cards", "notes"):
         if plan.get(key):
             edits[key] = {k: [b, a] for k, (a, b) in plan[key].items()}
     for d in plan.get("decks", []):
+        paths.add(d["deck"])
+        paths.update(d.get("children", []))
         rev = dict(d, before=d["after"], after=d["before"])
         if d["action"] == "rename":
             rev.update(deck=d["after"], children=[d["after"] + n[len(d["deck"]) :] for n in d["children"]])
         edits.setdefault("decks", []).append(rev)
-    return dict(action="reverse", plan=edits, guard=guard) if edits else None
+    if not edits:
+        return None
+    # Store the final path with the original ID, without changing preview
+    # details or the digest expected by earlier versions of the Live add-on.
+    final = s.rename_paths or s.decks
+    deck_guard = {final[s.normal[name]]: s.normal[name] for name in paths}
+    return dict(action="reverse", plan=edits, guard=guard, deck_guard=deck_guard)
 
 
 def mutate(s, path=None, record=None):
@@ -714,14 +770,17 @@ def mutate(s, path=None, record=None):
             )
         run_edits(s, plan, lambda: col.merge_undo_entries(anchor))
         guard = verify(s, plan, before, siblings, True)
+        if result["summary"]["destinations"]:
+            result["summary"]["fsrs_recomputations"] = len(s.fsrs_resets)
         if record is not None:
-            record["inverse"] = inverse(plan, guard)
+            record["inverse"] = inverse(s, plan, guard)
             record["created_note_ids"] = s.added
     except Exception as exc:
         if record is not None:
             try:
                 if col.undo_status().last_step != anchor:
                     col.merge_undo_entries(anchor)
+                require(col.undo_status().last_step == anchor, "Undo marker changed.")
                 col.undo()
                 verify(s, plan, before, siblings, False)
             except Exception:
@@ -781,9 +840,7 @@ def read(path):
 
                 result = analyze(session, state, phase, query, levels)
             elif op == "package":
-                from native_material import package
-
-                result = package(session, mutate)
+                result = native_material.package(session, mutate)
             else:
                 result = mutate(session)
         finally:

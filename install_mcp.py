@@ -9,6 +9,9 @@ import sys
 if __name__ == "__main__" and not all((Path(__file__).resolve().parent / name).is_file() for name in (
     "ankiagent/mcp_local.py", "ankiagent/mcp_semantic.py", "ankiagent/semantic.py", "requirements-mcp-local.txt",
     "run_mcp.py", "requirements-mcp.txt", "ankiagent/mcp_setup.py", "ankiagent/mcp_server.py",
+    "ankiagent/live.py", "ankiagent/mcp_live.py", "ankiagent/native_material.py",
+    "ankiagent/addon_package.py", "ankiagent/ambient_addon.py", "ankiagent/live_addon.py",
+    "ankiagent/mcp_collection.py", "ankiagent/mcp_organize.py", "ankiagent/mcp_refresh.py",
     "ankiagent/anki_runtime.py", "ankiagent/native_moves.py", "ankiagent/native_workspace.py",
     "ankiagent/mcp_workspace.py", "ankiagent/collection_source.py", "ankiagent/retrieval.py",
 )):

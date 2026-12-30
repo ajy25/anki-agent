@@ -1,18 +1,23 @@
-# Anki Agent 1.7.1
+# Anki Agent 1.8.0
 
-## What changed in Desktop
+## Optional Live review
 
-- **Prepare one card ahead.** As soon as Anki shows a question, Ambient Tutor starts preparing explanations for that card and the likely next one. Each stays hidden until you flip its card. This option defaults on. You can turn it off before starting Ambient, and Desktop remembers your choice. A skipped prediction can still use API credits.
-- **Reuse explanations after Again.** Desktop keeps the completed explanation and citations in memory, even if you stop and restart Ambient. Hard keeps them available. Good, Easy, the next Anki study day or quitting Desktop clears them. Undo still has a separate three-card history.
-- **Review each drug on the card.** Ambient searches the selected deck for related pharmacology notes. Its default instructions cover each drug’s indications, mechanism, adverse effects and precautions, even if the question asks about just one side effect. Your custom instructions carry over.
-- **Recover disk space.** Desktop cleans up inactive temporary files from interrupted search index builds. After a verified upgrade, the Terminal installer keeps the previous app for rollback and removes older inactive copies it can verify. Collection backups stay in place.
+Use **Tutor → Live** to follow the current card, reveal the answer, choose a grade, flag the card, undo the last eligible grade or open the card in Anki's Browser. Approved changes can run while Anki stays open. The existing closed-Anki workflow still works without the add-on.
+
+## Organize decks
+
+MCP can [rename up to 500 decks](https://github.com/ajy25/anki-agent/blob/v1.8.0/docs/MCP_WORKFLOWS.md#rename-multiple-decks) in a single preview and undo the batch together. MCP and Desktop can move cards across presets while preserving due dates, intervals, flags and review history. Undo checks recorded deck IDs to avoid moving cards into a replacement deck with the same name.
+
+Desktop also checks that a cached index belongs to the selected profile and deck before using it offline.
+
+## Enable Live
+
+Install or update the shared add-on from **Tutor → Ambient** and restart Anki. In Anki choose **Tools → Anki Agent Live** once. Each profile remembers the setting until you uncheck it. You can leave Ambient off. For a local MCP client, add `--live` to the existing server arguments and reconnect. Read-only connections get four additional read tools. See the [Live guide](https://github.com/ajy25/anki-agent/blob/v1.8.0/docs/LIVE.md) for standalone add-on installation and permissions.
+
+Pause reviews before previewing and applying a batch. Close the Browser and note editors before applying. Approve the specific preview as usual. If the connection drops during an edit, check change history before trying again.
 
 ## Install or upgrade
 
-Quit Anki Agent, open the DMG and drag the app into Applications. Choose **Replace** to upgrade. You can also [install from Terminal or with an assistant](https://github.com/ajy25/anki-agent/blob/v1.7.1/docs/DESKTOP_INSTALL.md). Your settings and indexes carry over.
+Quit Anki Agent before replacing the app. Your existing settings and indexes carry over. This Apple silicon preview uses an ad-hoc signature and lacks Apple notarization.
 
-**Already using Ambient?** Open **Tutor → Ambient** and choose **Update add-on…** if prompted. Confirm in Anki and restart Anki. Add-on 1.2 enables preparation on the question side and same-day reuse after Again. Ambient is optional. Search and regular Tutor work without an add-on.
-
-This Apple silicon preview uses an ad-hoc signature and is not notarized by Apple. See the [Mac setup guide](https://github.com/ajy25/anki-agent/blob/v1.7.1/docs/MAC_SETUP.md) for first-open instructions.
-
-[Changelog](https://github.com/ajy25/anki-agent/blob/v1.7.1/CHANGELOG.md) · [Pricing and usage](https://github.com/ajy25/anki-agent/blob/v1.7.1/docs/PRICING.md)
+[Mac setup](https://github.com/ajy25/anki-agent/blob/v1.8.0/docs/MAC_SETUP.md) · [Terminal installation](https://github.com/ajy25/anki-agent/blob/v1.8.0/docs/DESKTOP_INSTALL.md) · [Changelog](https://github.com/ajy25/anki-agent/blob/v1.8.0/CHANGELOG.md)

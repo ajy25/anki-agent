@@ -6,6 +6,10 @@ Looking for the standalone Mac app? Use [Desktop setup](MAC_SETUP.md) or the [De
 
 **Local native collections allow edits by default.** The installer verifies access without changing your cards. Before any edit or undo, review the preview and approve that specific change. Keep approval prompts enabled for both apply tools. To disable collection writes, add `--read-only` to the install command.
 
+## Optional live access
+
+To ask **“What card am I on?”** while studying, add `--live` to the install command below. You'll need desktop Anki on macOS or Linux, a local profile and a client that runs local STDIO servers. The installer prepares the add-on and prints its full path. [Finish setup in Anki and reconnect your assistant](LIVE.md#enable-live-for-a-profile). Standard MCP works without an add-on.
+
 ## Quick start
 
 1. Open Anki on this computer, sync the intended profile and **quit Anki**. Use a client that can launch local STDIO servers. A web-only chat cannot run this installer on your computer.
@@ -27,16 +31,23 @@ Looking for the standalone Mac app? Use [Desktop setup](MAC_SETUP.md) or the [De
 
 For Antigravity, check **Manage MCP Servers → View raw config** if available. If the active file differs or you want a workspace-only setup, use `python3 install_mcp.py --antigravity-config "/absolute/path/to/mcp_config.json"` instead. For a workspace, select its `.agents/mcp_config.json`. Use `--codex` for ChatGPT Work only when it uses that same local Codex configuration.
 
-The installer creates `.venv-mcp`, installs `requirements-mcp.txt`, starts the server, checks tool discovery and indexes the chosen collection. Look for **Verified 30 tools** (24 with `--read-only`), then check the deck scope and note count. Semantic search adds one tool. The client launches the server as needed. Keep the generated paths private.
+The installer creates `.venv-mcp`, installs `requirements-mcp.txt`, starts the server, checks tool discovery and indexes the chosen collection. Check the deck scope and note count. Expect 30 tools (24 read-only) or 40 with Live (28 read-only). Semantic search adds one tool. This check runs in a separate process. Verify the connection again inside your assistant. The client launches the server as needed. Keep the generated paths private.
 
 ### Setup instructions for an assistant
 
-1. **Identify the client and check for an existing `ankiagent` entry.** Preserve its profile, deck, permissions and custom settings. Never replace the entire client configuration. Ask about ambiguous clients, profiles or deck choices. If this session lacks local terminal or configuration access, give the user the exact command for their client and state which step remains.
-2. **Use one complete checkout.** Reuse the installed folder or follow the clone or ZIP instructions above. Check for `install_mcp.py`, `run_mcp.py`, `requirements-mcp.txt` and `ankiagent/` together. Never download individual Python files, paste scripts from raw URLs, guess package names, bootstrap pip manually or install packages into Anki’s own environment. If a prerequisite is missing, report it and follow [troubleshooting](#troubleshooting).
-3. **Offer semantic search during setup.** Unless the user declined, run `python3 install_mcp.py --index preview` with the intended [profile, deck](#choose-a-profile-or-deck) and cache. This checks the local collection without registering a client or calling an embedding service. Explain the benefit with an example from [optional vector search](#optional-vector-search). Report whether the index can be reused or needs creating or updating, how many notes remain and the estimated OpenRouter cost. Offer local MiniLM, OpenRouter or skip. Honor an existing choice. Never treat a saved key or an existing cache as approval to spend credits or send text.
-4. **Run the chosen setup.** Use the command for the client above with the same scope and permissions. After approval, append `--index local --index-plan PLAN` for the download or `--index openrouter --index-plan PLAN` for paid embeddings and text queries. Replace `PLAN` with the matching `local.plan` or `openrouter.plan` value from the preview. If the selection or pending notes change, preview again and confirm the revised scope and cost. If no key is configured, ask the user to run `python3 install_mcp.py --save-openrouter-key` in their own terminal. Never ask for a key in chat. With no opt-in, use `--index skip`. Wait for the build and verification to finish. For a failed build, report the problem and offer a retry or standard search.
-5. **Preserve existing settings.** For an index-only update, omit client registration flags. For a new connection, use the exact generated executable and arguments, including spaces and empty strings. If a registration conflicts, inspect it before making changes. Preserve read-only preferences and never commit private paths.
-6. **Verify without editing.** Reconnect and call `collection_status`. Check `source_available`, `deck_scope`, `notes`, `native_workspace` and `collection_writes`. For semantic search also check `vector_search.provider`, `available`, `indexed`, `pending` and `text_queries`. Report counts and permissions without showing card text or secrets. Distinguish installer verification from a connected client if a restart is pending. Never test with paid queries or collection changes.
+Do the terminal and configuration work you can. Give the user a short checklist for the steps only they can perform. If you lack local access, provide the exact command with their actual checkout path, client and selected options. Explain what success looks like and which steps remain.
+
+1. **Check the current setup.** Identify the local MCP client and inspect any existing `ankiagent` entry. Preserve its profile, deck, cache, permissions, search provider and custom settings. Ask only about unresolved choices. If the user only wants to [add Live to existing MCP](LIVE.md#existing-mcp-connection), skip to the reconnect and verification steps after that change. For initial setup, have the user sync the intended profile and quit Anki.
+2. **Use the full repository.** Reuse the permanent checkout or follow [Quick start](#quick-start). Check for `install_mcp.py`, `run_mcp.py`, `requirements-mcp.txt` and `ankiagent/` together. Never fetch individual scripts, bootstrap pip manually or install packages into Anki’s environment. See [troubleshooting](#troubleshooting) for missing prerequisites.
+3. **Offer Live and semantic search independently.** Honor previous choices. For a local macOS or Linux profile, explain that Live lets the assistant see the current card on request. With editing enabled it also supports requested reviewer actions. It requires a one-time Anki add-on setup. Standard search works with Anki closed. Only enable Live with opt-in.
+4. **Preview search unless declined.** Run `python3 install_mcp.py --index preview` with the intended [profile, deck](#choose-a-profile-or-deck) and cache. Explain [semantic search](#optional-vector-search) with an example. Report reuse or build status, pending note counts, estimated OpenRouter cost and what data leaves the computer. Offer local MiniLM, OpenRouter or skip. A saved key or cache does not authorize spending or sending text.
+5. **Configure the client.** For a new connection, use the [client command](#quick-start) with the same scope, `--read-only` if requested and `--live` if chosen. Use `--index skip` for standard search. Follow the approved index options below for embeddings. Wait for verification. If setup prints JSON, merge only the generated `ankiagent` entry, preserving spaces and empty arguments. Keep private paths out of Git.
+6. **Guide the user through reconnecting.** For Live, give the actual file path printed by setup and the numbered [Anki steps](LIVE.md#enable-live-for-a-profile). Include the client restart even when the server passed verification. For ChatGPT Work, have the user fully quit and reopen ChatGPT. Before they leave, give them the [Live verification prompt](LIVE.md#verify-the-connection) for a new chat or, for standard MCP, “Check collection_status and report my deck scope, note count and write access.”
+7. **Verify from the reconnected client.** Call `collection_status`. Check `source_available`, `deck_scope`, `notes`, `native_workspace` and `collection_writes`. For semantic search check `vector_search.provider`, `available`, `indexed`, `pending` and `text_queries`. For Live require `live_enabled: true` and `get_reviewer_state` returning `connected: true`. Report counts, permissions and any pending steps. Never fetch card text, run paid queries or edit cards to test setup.
+
+**Existing MCP connection** — If the user only wants Live, [add it to the existing entry](LIVE.md#existing-mcp-connection). Skip client registration and indexing. For an index-only update omit registration flags. Inspect conflicts before changing any existing entry.
+
+**Approved index options** — Append `--index local --index-plan PLAN` for a local download or `--index openrouter --index-plan PLAN` for paid embeddings and text queries. Use the matching `local.plan` or `openrouter.plan` from the preview. Preview again and confirm the revised scope and cost if the selection or pending notes change. If needed, have the user run `python3 install_mcp.py --save-openrouter-key` privately. Never ask for a key in chat. If the build fails, explain the problem and offer a retry or standard search.
 
 ## Choose a profile or deck
 
@@ -137,12 +148,13 @@ the names with paths from your own collection.
 
 ### Apply a reviewed move
 
+Both move tools support different source and destination presets. Anki Agent keeps the existing deck presets and uses Anki's default preset for newly created decks. A move preserves due dates, intervals and review history. When the FSRS parameters, effective retention or review history settings differ, Anki can clear the cached memory state and recalculate it on the next review. The `preview_changes` result reports the number of affected cards in `fsrs_recomputations`. Moving cards back restores deck placement and leaves any cleared estimates for Anki to rebuild.
+
 Local STDIO connections to a native `.anki2` collection use Anki’s Python runtime. The installer checks the usual launcher locations. For a custom installation pass `--anki-python "/absolute/path/to/python"` with a compatible Anki runtime. If discovery fails, setup stops and explains how to select a runtime or explicitly choose `--read-only`. TSV exports, offline caches and HTTP connections cannot edit Anki.
 
 **Upgrading an existing connection** — A native STDIO command without an access flag now enables edits. To keep read-only access, add `--read-only` before restarting and remove any `--enable-edits` flag. The latter remains supported for explicitly requiring edits. Keep the same collection, deck and cache arguments. For Codex, `--codex --replace-codex` replaces a matching registration from this checkout after verification and can reset custom client settings. Reconnect and check `collection_status`. See the [workflow guide](MCP_WORKFLOWS.md) for card, note and preset changes.
 
-1. Finish syncing and **quit Anki before the final preview**. Leave it closed
-   through verification. Review the proposed destinations, new decks, counts,
+1. Finish syncing. Quit Anki through verification or enable [Live](LIVE.md) and pause reviews before the final preview. Close the Browser and note editors before applying. Review the proposed destinations, new decks, counts,
    exclusions and sample cards. You can page through every proposed move.
 2. Approve that specific plan in chat. The assistant submits the single-use
    preview ID, approved card count and confirmation. The preview expires after
@@ -150,7 +162,7 @@ Local STDIO connections to a native `.anki2` collection use Anki’s Python runt
    enabled for `apply_deck_moves`. The confirmation argument comes from the
    client and cannot independently prove human consent.
 3. AnkiAgent uses Anki's [native collection API](https://docs.ankiweb.net/addons/the-anki-module)
-   in a separate process. It checks the cards, creates a private full-collection
+   in the live add-on or a separate process with Anki closed. It checks the cards, creates a private full-collection
    `.colpkg` backup without media, moves and verifies cards, and refreshes the
    index. A backup includes decks outside the selected scope. Keep it private.
 4. To undo, ask to preview reversing a batch from `deck_change_history` and approve
@@ -191,6 +203,7 @@ entry. Removing a registration leaves your local search cache in place.
 | Codex CLI missing | Run setup without `--codex` to get the local command and arguments for another client. |
 | Server already exists | Inspect the previous entry before replacing it. Repeating setup with identical options is safe. |
 | No tools appear | Reconnect after setup. Check the client log and ensure the project folder hasn't moved. Rerun setup if needed. |
+| Live tools are missing or disconnected | [Check the client flag and Anki profile separately](LIVE.md#verify-the-connection). |
 | Cards are stale | Sync desktop Anki, then ask for a snapshot refresh. Check `source_available`, `source_changed` and `snapshot_at`. |
 | Statistics unavailable | Choose a native `collection.anki2` with scheduling data. |
 
@@ -218,7 +231,7 @@ Origin, and has no remote authentication. Do not publish or tunnel it.
 | `audit_cards` | Flag mechanical issues for review without changing notes. |
 | `get_note_images` | Retrieve up to 10 referenced images with a 10 MiB aggregate limit. |
 | `build_deck_package` | STDIO only. Export authored notes to a new APKG and test two isolated imports. |
-| `preview_changes` | Simulate card or note edits, deck changes, preset assignment or direct authoring on a temporary copy. |
+| `preview_changes` | Simulate card or note edits, deck changes, preset assignment or direct authoring on a temporary copy. [Rename up to 500 decks in one batch](MCP_WORKFLOWS.md#rename-multiple-decks) with one approval. |
 | `inspect_changes` | Page through exact proposed effects or unresolved conflicts. |
 | `apply_changes` | Editing only. Requires one-use preview ID, approved counts and explicit confirmation. |
 | `change_history` | Editing only. Check batches, backups and uncertain outcomes. |

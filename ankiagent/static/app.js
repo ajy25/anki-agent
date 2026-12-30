@@ -1286,7 +1286,7 @@ function openMoveDialog({ nids, label = "" }) {
         <button type="button" class="move-secondary" data-act="close">Close</button>
         <button type="button" class="move-primary" data-act="confirm" disabled>Move cards</button>
       </div>
-      <p class="move-sub"><strong>Quit Anki before moving or undoing cards.</strong>
+      <p class="move-sub"><strong>Pause reviews with Anki Agent Live enabled, or quit Anki before moving or undoing cards.</strong>
         All cards of these notes in the selected deck and its subdecks move together, keeping their review history and scheduling.</p>
       <label class="move-label" for="move-target">Destination deck</label>
       <input id="move-target" list="move-deck-list" autocomplete="off" spellcheck="false"
@@ -1626,6 +1626,7 @@ function renderTutor() {
         <div class="tutor-toolbar">
           <div class="tutor-controls tutor-session">
             <button type="button" id="ambient-toggle" aria-pressed="false">Ambient</button>
+            <button type="button" id="live-toggle" aria-haspopup="dialog">Live</button>
             <output id="tutor-usage" aria-live="off">
               <strong id="tutor-cost"></strong>
               <span>Tokens · <span id="tutor-tokens"></span></span>
@@ -1642,6 +1643,53 @@ function renderTutor() {
             <button type="button" id="tutor-clear-chat">Clear chat</button>
           </div>
         </div>
+        <dialog id="live-dialog" class="tutor-settings-dialog" aria-labelledby="live-title">
+          <div class="tutor-settings-heading">
+            <h2 id="live-title">Live review</h2>
+            <button type="button" id="live-close">Close</button>
+          </div>
+          <p id="live-help" class="muted">Enable Tools → Anki Agent Live once per Anki profile. Uncheck it to turn it off. Install or update the optional add-on under Tutor → Ambient.</p>
+          <p id="live-status" role="status"></p>
+          <fieldset id="live-panel">
+            <div id="live-start" hidden>
+              <label for="live-deck">Deck name</label>
+              <div class="live-row">
+                <input id="live-deck" placeholder="Deck or Deck::Subdeck">
+                <button type="button" id="live-begin">Start review</button>
+              </div>
+            </div>
+            <div id="live-question"></div>
+            <div id="live-answer" hidden></div>
+            <button type="button" id="live-flip" hidden>Show answer</button>
+            <div id="live-grades" hidden>
+              <p class="muted">Choosing a grade records it in Anki.</p>
+              <div class="live-row">
+                <button type="button" data-grade="1">Again</button>
+                <button type="button" data-grade="2">Hard</button>
+                <button type="button" data-grade="3">Good</button>
+                <button type="button" data-grade="4">Easy</button>
+              </div>
+            </div>
+            <div id="live-actions" hidden>
+              <div class="live-row">
+                <select id="live-flag" aria-label="Card flag">
+                  <option value="0">No flag</option><option value="1">Red</option><option value="2">Orange</option>
+                  <option value="3">Green</option><option value="4">Blue</option><option value="5">Pink</option>
+                  <option value="6">Turquoise</option><option value="7">Purple</option>
+                </select>
+                <button type="button" id="live-apply-flag">Set flag</button>
+                <button type="button" id="live-browser">Show in Browser</button>
+              </div>
+            </div>
+            <p class="muted" id="live-history"></p>
+            <div class="live-row">
+              <button type="button" id="live-refresh">Refresh</button>
+              <button type="button" id="live-undo" disabled>Undo last grade</button>
+              <button type="button" id="live-selected">Check Browser selection</button>
+            </div>
+            <p class="muted" id="live-selection" role="status"></p>
+          </fieldset>
+        </dialog>
         <dialog id="ambient-dialog" class="tutor-settings-dialog" aria-labelledby="ambient-title">
           <div class="tutor-settings-heading">
             <h2 id="ambient-title">Ambient Tutor</h2>
@@ -1674,7 +1722,7 @@ function renderTutor() {
           </div>
           <details id="ambient-help" hidden>
             <summary>Having trouble connecting?</summary>
-            <p class="muted">In Anki, open Tools → Add-ons. If Anki Agent Ambient Tutor is listed, make sure it’s enabled and restart Anki.</p>
+            <p class="muted">In Anki, open Tools → Add-ons. If Anki Agent is listed, make sure it’s enabled and restart Anki.</p>
             <p class="muted">If it’s missing, choose Install from file and select AnkiAgentAmbient.ankiaddon.</p>
             <button type="button" id="ambient-reveal" hidden>Show add-on in Finder</button>
           </details>
@@ -1732,6 +1780,7 @@ function renderTutor() {
     setSourcesExpanded(event.currentTarget.getAttribute("aria-expanded") !== "true");
   });
   bindAmbient();
+  bindLive();
   applyTutorTextScale(readTutorTextScale());
   $("#tutor-text-size").addEventListener("change", (event) => setTutorTextScale(event.target.value));
   input.focus();
@@ -1779,22 +1828,152 @@ function renderTutorUsage() {
   display.setAttribute("aria-label", $("#tutor-cost").textContent + ". " + display.title);
 }
 
+function ambientReady(status) {
+  return ["connected", "ambient_only", "legacy"].includes(status);
+}
+
 function updateAmbientActions(status) {
   const api = window.pywebview?.api;
-  const missing = status === "missing" || status === "confirm" || status === "legacy";
-  const ready = status === "connected" || status === "legacy";
+  const update = status === "legacy" || status === "ambient_only";
+  const offerInstall = update || status === "missing" || status === "confirm";
+  const ready = ambientReady(status);
   const installed = status === "installed" || status === "disabled";
-  $("#ambient-install").hidden = !missing || !api?.open_ambient_addon;
-  $("#ambient-install").textContent = status === "legacy" ? "Update add-on…" :
+  $("#ambient-install").hidden = !offerInstall || !api?.open_ambient_addon;
+  $("#ambient-install").textContent = update ? "Update add-on…" :
     status === "confirm" ? "Reopen installer…" : "Install in Anki…";
-  $("#ambient-download").hidden = !missing || !!api?.open_ambient_addon;
+  $("#ambient-download").hidden = !offerInstall || !!api?.open_ambient_addon;
   $("#ambient-open").hidden = !installed || !api?.open_anki;
   $("#ambient-retry").hidden = status !== "error";
   $("#ambient-session").hidden = !ready;
-  $("#ambient-preview-options").hidden = status !== "connected";
+  $("#ambient-preview-options").hidden = !["connected", "ambient_only"].includes(status);
   $("#ambient-start").hidden = $("#ambient-start").disabled = !ready;
-  $("#ambient-help").hidden = !missing && !installed;
+  $("#ambient-help").hidden = !offerInstall && !installed;
   $("#ambient-reveal").hidden = !api?.reveal_ambient_addon;
+}
+
+// Local reviewer controls. Only a deliberate click sends a command. Never replay
+// an action on a newer visit when the display changes while a request is in flight.
+function bindLive() {
+  const dialog = $("#live-dialog");
+  let busy = false, card = null, latest = null, timer, generation = 0;
+  const status = $("#live-status");
+  const grades = ["Again", "Hard", "Good", "Easy"];
+  const active = id => dialog.open && id === generation;
+  const send = async (action, args = {}) => {
+    if (!window.pywebview?.api?.live_review) throw new Error("Open Anki Agent Desktop to use Live controls.");
+    const result = await window.pywebview.api.live_review(action, args);
+    if (result.error) throw new Error(result.error);
+    return result;
+  };
+
+  function draw(value) {
+    card = value;
+    $("#live-question").textContent = value?.question || (value?.visit ? "See the card in Anki." : "");
+    $("#live-answer").textContent = value?.answer || "";
+    $("#live-answer").hidden = value?.phase !== "answer";
+    $("#live-flip").hidden = value?.phase !== "question";
+    $("#live-grades").hidden = value?.phase !== "answer";
+    $("#live-actions").hidden = !value?.visit;
+    $("#live-start").hidden = value?.phase !== "idle";
+    if (value?.visit) $("#live-flag").value = String(value.flag);
+  }
+
+  async function refresh(id) {
+    const value = await send("get_current_card");
+    if (!active(id)) return;
+    draw(value);
+    $("#live-help").hidden = true;
+    status.textContent = value.deck || "Open a deck to begin reviewing.";
+    const {reviews} = await send("get_session_history", {limit: 10});
+    if (!active(id)) return;
+    latest = reviews.at(-1);
+    $("#live-history").textContent = (reviews.length ? "Recent grades · " : "") + (reviews.map(item =>
+      grades[item.grade-1] + (item.undone ? " (undone)" : "")).join(" · ") || "No grades yet.");
+    $("#live-undo").disabled = !latest || latest.undone;
+    $("#live-undo").textContent = latest && !latest.undone ? "Undo last " + grades[latest.grade-1] : "Undo last grade";
+  }
+
+  async function perform(action, args = {}) {
+    if (!dialog.open || busy) return;
+    const id = generation;
+    busy = true;
+    const panel = $("#live-panel");
+    panel.disabled = true;
+    clearTimeout(timer);
+    try {
+      if (action) {
+        const result = await send(action, args);
+        if (!active(id)) return;
+        if (action === "get_browser_selection") {
+          $("#live-selection").textContent = result.open ?
+            result.card_ids.length + " selected in scope" : "Open Anki Browser first.";
+          return;
+        }
+        if (action === "open_in_browser") return;
+        if (action === "answer_card" || action === "undo_review") {
+          draw(null);
+          status.textContent = "Checking Anki…";
+          await new Promise(resolve => setTimeout(resolve, 350));
+        }
+      }
+      if (active(id)) await refresh(id);
+    } catch (error) {
+      if (!active(id)) return;
+      draw(null);
+      $("#live-help").hidden = false;
+      $("#live-undo").disabled = true;
+      status.textContent = error.message + " Refresh to check the current card.";
+    } finally {
+      if (active(id)) {
+        busy = false;
+        panel.disabled = false;
+        if (card) timer = setTimeout(checkVisit, 1250);
+      }
+    }
+  }
+  async function checkVisit() {
+    if (!dialog.open || busy || !card) return;
+    const previous = card;
+    try {
+      const current = await send("get_reviewer_state");
+      if (!dialog.open || busy || previous !== card) return;
+      if (current.visit !== card.visit || current.flag !== card.flag) return perform();
+    } catch {
+      if (dialog.open && !busy && previous === card) return perform();
+    }
+    if (dialog.open && !busy) timer = setTimeout(checkVisit, 1250);
+  }
+  $("#live-toggle").addEventListener("click", () => {
+    // A pending read from a dismissed dialog must never restore its card or undo target.
+    ++generation;
+    busy = false;
+    latest = null;
+    $("#live-undo").disabled = true;
+    $("#live-undo").textContent = "Undo last grade";
+    dialog.showModal();
+    $("#live-help").hidden = true;
+    $("#live-deck").value = state.deck || "";
+    $("#live-selection").textContent = "";
+    $("#live-history").textContent = "";
+    status.textContent = "Connecting…";
+    draw(null);
+    return perform();
+  });
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) { clearTimeout(timer); draw(null); }
+  });
+  $("#live-close").addEventListener("click", () => dialog.close());
+  $("#live-refresh").addEventListener("click", () => perform());
+  $("#live-begin").addEventListener("click", () => perform("start_review", {deck: $("#live-deck").value.trim()}));
+  $("#live-flip").addEventListener("click", () => card && perform("show_answer", {visit: card.visit}));
+  $("#live-grades").addEventListener("click", event => {
+    const grade = Number(event.target.dataset.grade);
+    if (grade && card?.phase === "answer") return perform("answer_card", {visit: card.visit, grade});
+  });
+  $("#live-apply-flag").addEventListener("click", () => card && perform("flag_card", {visit: card.visit, flag: Number($("#live-flag").value)}));
+  $("#live-browser").addEventListener("click", () => card && perform("open_in_browser", {card_ids: [card.card_id]}));
+  $("#live-selected").addEventListener("click", () => perform("get_browser_selection"));
+  $("#live-undo").addEventListener("click", () => latest && perform("undo_review", {review_id: latest.review_id}));
 }
 
 function bindAmbient() {
@@ -1812,9 +1991,10 @@ function bindAmbient() {
     missing: ["Install the Anki add-on", "The included add-on tells Tutor when you change or flip cards. Open it in Anki and confirm the installation."],
     confirm: ["Confirm in Anki", "Select your profile if asked, then approve the add-on. Keep this window open while we check for it."],
     installed: ["Add-on installed", "If Anki is open, quit it completely with ⌘Q. Then open Anki and select your profile. We’ll check the connection automatically."],
-    disabled: ["Enable the add-on", "In Anki, go to Tools → Add-ons. Enable Anki Agent Ambient Tutor, then quit and reopen Anki."],
+    disabled: ["Enable the add-on", "In Anki, go to Tools → Add-ons. Enable Anki Agent, then quit and reopen Anki."],
     connected: ["Connected to Anki", "Start Ambient, then review a card in Anki. Press Space or click Show Answer to see your explanation."],
-    legacy: ["Add-on update available", "Update the add-on and restart Anki to prepare the next card as soon as the current question appears. You can still start Ambient without lookahead."],
+    ambient_only: ["Connected to Ambient Tutor", "Start Ambient now, or update the add-on and restart Anki to use Live controls too."],
+    legacy: ["Add-on update available", "Update the optional add-on and restart Anki for Live controls and question-side preparation. Enable Live separately in Anki’s Tools menu."],
     no_cards: ["No review cards found", "Sync your cards in Anki. Choose a deck with cards in Setup or use Refresh deck in Search."],
     unsupported: ["Live review unavailable", "Use a local Anki profile on Mac or Linux. You can still use Search and Tutor."],
     error: ["Couldn’t check the connection", "Keep Anki Agent open and try again. You can return to Ambient from Tutor at any time."],
@@ -1826,7 +2006,7 @@ function bindAmbient() {
     $("#ambient-status").textContent = title;
     $("#ambient-instructions").textContent = detail;
     feedback.hidden = true;
-    if (status === "connected" || status === "legacy") {
+    if (ambientReady(status)) {
       const deck = state.deck || $("#deck-name").textContent || "All decks";
       const model = $("#desktop-model-name").textContent || state.model;
       $("#ambient-scope").textContent = [deck, model].filter(Boolean).join(" · ");
@@ -1854,7 +2034,7 @@ function bindAmbient() {
     if (!dialog.open || current !== generation || !dialog.isConnected) return;
     if (status === "missing" && dialog.dataset.status === "confirm") status = "confirm";
     showStep(status);
-    if (["missing", "confirm", "installed", "disabled", "legacy"].includes(status)) {
+    if (["missing", "confirm", "installed", "disabled", "legacy", "ambient_only"].includes(status)) {
       timer = setTimeout(check, 2000);
     }
   }
@@ -1893,7 +2073,7 @@ function bindAmbient() {
   nativeAction("#ambient-open", "open_anki", "Open Anki from Applications and select your profile.");
   nativeAction("#ambient-reveal", "reveal_ambient_addon", "Couldn’t show the file. Try reopening Anki Agent.");
   $("#ambient-start").addEventListener("click", () => {
-    if (!dialog.open || !["connected", "legacy"].includes(dialog.dataset.status)) return;
+    if (!dialog.open || !ambientReady(dialog.dataset.status)) return;
     dialog.close();
     startAmbient();
   });
@@ -2150,6 +2330,7 @@ function setClearChatOnClose(enabled) {
 }
 
 function handleChatWindowClose() {
+  if ($("#live-dialog")?.open) $("#live-dialog").close();
   const setup = $("#ambient-dialog");
   if (setup?.open) setup.close();
   stopAmbient();

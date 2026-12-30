@@ -137,3 +137,21 @@ class ShortcutLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveBridgeTests(unittest.TestCase):
+    def test_only_reviewer_actions_from_native_window(self):
+        launcher = importlib.import_module("launcher")
+        url = "http://127.0.0.1:12345/?mode=tutor"
+        window = Mock()
+        manager = SimpleNamespace(lock=threading.Lock(), config={"deck_path":"a.anki2"}, status="ready")
+        with patch.multiple(launcher, URL=url, manager=manager, window=window), patch("ankiagent.live.call") as call:
+            api = launcher.Api()
+            for origin in (None, "https://example.org/", url.replace("12345", "4321")):
+                window.get_current_url.return_value = origin
+                self.assertIn("error", api.live_review("show_answer", {}))
+            window.get_current_url.return_value = url
+            self.assertIn("error", api.live_review("apply", {}))
+            call.assert_not_called()
+            api.live_review("get_current_card", {})
+            call.assert_called_once_with("a.anki2", None, "get_current_card")

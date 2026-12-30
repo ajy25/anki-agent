@@ -14,7 +14,7 @@ display HTML with images preserved.
 from __future__ import annotations
 
 import csv
-from contextlib import closing
+from contextlib import closing, contextmanager
 import html
 import json
 import re
@@ -269,6 +269,32 @@ def read_collection(path: str | Path) -> sqlite3.Connection:
     con.create_collation("unicase", lambda a, b: (a > b) - (a < b))
     con.row_factory = sqlite3.Row
     return con
+
+
+@contextmanager
+def desktop_source(path: Path):
+    """Prefer SQLite's read-only WAL view. Only an exclusive lock needs Live."""
+    if not looks_like_anki_collection(path):
+        yield path  # TSV import
+        return
+    try:
+        with closing(read_collection(path)) as con:
+            con.execute("PRAGMA busy_timeout=150")
+            con.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+    else:
+        yield path
+        return
+
+    # Never retry the caller's work, including a partially built index.
+    from .live import readable
+    with readable(path) as snapshot:
+        if snapshot == path:
+            raise ValueError("Anki has locked this collection. Wait for sync to finish and click Refresh. "
+                             "If it stays locked, sync and quit Anki, then click Refresh.")
+        yield snapshot
 
 
 def list_anki_decks(path: str | Path, *, include_subdecks: bool = False) -> list[str]:

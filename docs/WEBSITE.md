@@ -4,6 +4,8 @@ The public site is **https://ajy25.github.io/anki-agent/**. It presents two inde
 
 The MCP source version comes from `VERSION`. Desktop selects the highest published version with a valid Mac DMG, even if an older release was published later. For the same version it prefers the regular DMG and labels a `-preview.dmg` as a preview. Keep the MCP and Desktop prompts separate. Each should match its own README code block. The Desktop prompt also appears in the [assistant installation guide](DESKTOP_INSTALL.md). Test both copy buttons and the `#desktop-agent`, `#startup` and `#pricing` links on a narrow screen. Keep the Ambient explanation and review-only startup behavior consistent with the [Mac guide](MAC_SETUP.md).
 
+Keep the [MCP comparison](../README.md#why-choose-anki-agent-mcp) and the homepage table at `#compare` in sync. Check the [AnkiMCP Server add-on documentation](https://github.com/ankimcp/anki-mcp-server-addon#readme) for [AnkiWeb 124672614](https://ankiweb.net/shared/info/124672614) and the [AnkiConnect API](https://github.com/FooSoft/anki-connect#anki-connect) before updating claims.
+
 Before changing prices, check the linked OpenRouter model pages and the [Luna route data](https://openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints). Update the check date, [pricing guide](PRICING.md), README, website table and [fallback rates](DEVELOPMENT.md#openrouter-compatibility) together. Keep the one-request example distinct from a per-card estimate.
 
 ## Edit the site

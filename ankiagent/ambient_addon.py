@@ -14,6 +14,7 @@ _clients = set()
 _card = None
 _review = None
 _phase = "idle"
+_live = None
 
 
 def _prediction():
@@ -32,7 +33,7 @@ def _prediction():
 
 
 def _event(grade=None):
-    event = {"phase": _phase, "protocol": 3}
+    event = {"phase": _phase, "protocol": 4}
     if _card is None:
         return event
     event.update(review=_review, collection=mw.pm.collectionPath(), cid=_card.id,
@@ -76,6 +77,8 @@ def _broadcast(grade=None):
 
 def _graded(reviewer, card, ease):
     if _card is not None and card.id == _card.id and ease in (1, 2, 3, 4):
+        if _live:
+            _live.graded(card, ease)
         _broadcast(ease)
 
 
@@ -86,10 +89,21 @@ def _show(card, phase):
     if card is not _card:
         _review = secrets.token_hex(12) if card is not None else None
     _card, _phase = card, phase
+    if _live:
+        _live.shown(card, phase)
     _broadcast()
 
 
 def _start():
+    global _live
+    if __package__:
+        from .live_addon import Live
+        _live = Live(mw, gui_hooks, QLocalServer)
+    gui_hooks.reviewer_did_show_question.append(lambda card: _show(card, "question"))
+    gui_hooks.reviewer_did_show_answer.append(lambda card: _show(card, "answer"))
+    gui_hooks.reviewer_did_answer_card.append(_graded)
+    gui_hooks.reviewer_will_end.append(lambda: _show(None, "idle"))
+    gui_hooks.profile_will_close.append(lambda: _show(None, "idle"))
     root = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ankiagent"
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -104,11 +118,7 @@ def _start():
     except OSError as error:
         print("Anki Agent could not start the local reviewer connection:", error)
         return
-    gui_hooks.reviewer_did_show_question.append(lambda card: _show(card, "question"))
-    gui_hooks.reviewer_did_show_answer.append(lambda card: _show(card, "answer"))
-    gui_hooks.reviewer_did_answer_card.append(_graded)
-    gui_hooks.reviewer_will_end.append(lambda: _show(None, "idle"))
-    gui_hooks.profile_will_close.append(lambda: _show(None, "idle"))
+
 
 
 if sys.platform in ("darwin", "linux"):

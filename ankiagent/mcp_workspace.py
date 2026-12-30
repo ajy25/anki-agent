@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
+from .live import apply_record
 from .mcp_collection import fingerprint, read_source
 from .mcp_organize import Organizer, atomic_json
 from .retrieval import bounded
@@ -80,7 +81,7 @@ class Changes(Options):
 
 
 class DeckEdit(Options):
-    """Create a nested deck, rename a subtree, or assign an existing options preset."""
+    """For rename, deck is the original full path and value the final full path."""
 
     action: Literal["create", "rename", "preset"]
     deck: str
@@ -248,8 +249,13 @@ class Workspace(Organizer):
         notes: list[Material] | None = None,
     ) -> dict[str, Any]:
         """Simulate ONE batch on a disposable copy. Choose selection_id + changes, decks, or authored notes.
+        For multiple deck renames, pass all rename actions in ONE decks array (up to 500). Use original
+        full paths for deck and final full paths for value. Children follow parents unless explicitly renamed.
+        Keep creates and presets separate. Inspect the full mapping and request one approval for the batch.
         Merge decks by selecting source subtrees and moving cards, leaving empty decks. Conflict overrides
         map string card IDs to matching destinations. Suspended cards skipped unless included or unsuspending.
+        Moves across FSRS settings may clear cached memory for Anki to recompute from review history.
+        Report fsrs_recomputations when present. This does not reschedule cards.
         Show exact operations, counts, skipped cards and sibling warnings. Nothing is written to Anki."""
         if sum(map(bool, [changes, decks, notes])) != 1 or bool(changes) != bool(selection_id):
             raise ValueError("Choose one non-empty batch. Card edits require a selection_id.")
@@ -280,8 +286,9 @@ class Workspace(Organizer):
             edits_enabled=bool(self.python),
             examples=result["details"][:5],
             **result["summary"],
-            guidance="Inspect all changes as needed. Sync and quit Anki. Ask for explicit approval of "
-            "this exact preview and counts. Keep Anki closed until complete. No deletion on undo.",
+            guidance=("Pause reviews and keep Live enabled, or sync and quit Anki before previewing. "
+                      if getattr(self.service, "live", False) else "Sync and quit Anki before applying. ")
+            + "Require explicit approval of this preview and counts. No deletion on undo.",
         )
 
     def inspect_changes(
@@ -328,7 +335,7 @@ class Workspace(Organizer):
         self, preview_id: str, approved_counts: dict[str, StrictInt], confirmed: StrictBool
     ) -> dict[str, Any]:
         """WRITE ONCE. Only with explicit approval of this exact preview and its complete counts object.
-        Quit Anki first. Check change_history after interruptions. Never blindly retry. Sync afterward."""
+        Pause reviews with Live enabled or quit Anki. Check change_history after interruptions. Never blindly retry. Sync afterward."""
         if not self.python or confirmed is not True:
             raise ValueError("APPROVAL_REQUIRED: Explicit approval required.")
         with self.write_lock:
@@ -342,7 +349,7 @@ class Workspace(Organizer):
                 or plan["collection"] != str(self.service.collection_path)
                 or plan["scope"] != (self.service.deck_scope or "")
             ):
-                raise ValueError("STALE: Preview again after closing Anki.")
+                raise ValueError("STALE: Pause reviews and preview again.")
             change = secrets.token_hex(16)
             folder = self.root / change
             folder.mkdir(mode=0o700, parents=True)
@@ -363,23 +370,23 @@ class Workspace(Organizer):
             )
             atomic_json(path, record)
             try:
-                proc = subprocess.run(
-                    [self.python, "-I", str(WORKER), str(path), "--apply"],
-                    cwd=folder,
-                    capture_output=True,
-                    timeout=300,
-                )
+                live = getattr(self.service, "live", False) and apply_record(path, record)
+                if not live:
+                    proc = subprocess.run(
+                        [self.python, "-I", str(WORKER), str(path), "--apply"],
+                        cwd=folder, capture_output=True, timeout=300,
+                    )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise ValueError(f"UNCERTAIN: Check change_history for {change} before retrying.") from exc
             saved = self._history(change)
-            if proc.returncode or saved["status"] != "applied":
+            if (not live and proc.returncode) or saved["status"] != "applied":
                 raise ValueError(
                     f"{change} {saved['status']}: {saved.get('error', 'Check history and backup.')}"
                 )
             from .mcp_refresh import refresh_cards
 
             try:
-                incremental = refresh_cards(self.service, saved)
+                incremental = not live and refresh_cards(self.service, saved)
             except (OSError, sqlite3.Error, ValueError):
                 incremental = False
             try:
@@ -389,6 +396,7 @@ class Workspace(Organizer):
             return dict(
                 change_id=change,
                 status="applied",
+                backend="live" if live else "native",
                 counts=approved_counts,
                 backup_dir=str(folder),
                 can_undo=bool(saved.get("inverse")),

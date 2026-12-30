@@ -1,33 +1,17 @@
 """Read the optional reviewer's local events and match them to the Tutor index."""
 from __future__ import annotations
 
-from io import BytesIO
 import json
 from pathlib import Path
 import re
 import select
 import socket
 import sys
-from zipfile import ZipFile, ZIP_DEFLATED
+from .addon_package import ADDON_NAME, ADDON_ID, addon_package
 
 from . import ingest, search
 from .collection_source import inside
 from .parse import html_to_text, _map_fields
-
-
-ADDON_NAME = "AnkiAgentAmbient.ankiaddon"
-ADDON_ID = "ankiagent_ambient"
-
-
-def addon_package() -> bytes:
-    archive = BytesIO()
-    with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
-        bundle.writestr("manifest.json", json.dumps({
-            "name": "Anki Agent Ambient Tutor", "package": ADDON_ID,
-            "human_version": "1.2",
-        }))
-        bundle.write(Path(__file__).with_name("ambient_addon.py"), "__init__.py")
-    return archive.getvalue()
 
 
 def _card_text(row) -> str:
@@ -159,7 +143,7 @@ def setup_status() -> str:
             with connection.makefile("rb") as stream:
                 event = json.loads(stream.readline(65536))
             if isinstance(event, dict) and event.get("phase") in ("idle", "question", "answer"):
-                return "connected" if event.get("protocol") == 3 else "legacy"
+                return {4: "connected", 3: "ambient_only"}.get(event.get("protocol"), "legacy")
     except (OSError, ValueError):
         pass
     return "installed" if (addon / "__init__.py").is_file() else "missing"

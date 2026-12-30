@@ -67,7 +67,16 @@ p { margin: 12px 0; }
 .primary span { margin-left: 8px; }
 .meta, figcaption { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
 .meta a { white-space: nowrap; }
-.guide, .questions { border-top: 1px solid var(--line); padding: 44px 0; }
+.guide, .questions, .comparison { border-top: 1px solid var(--line); padding: 44px 0; }
+.comparison > p:first-of-type { max-width: 78ch; margin-bottom: 20px; }
+.comparison-table { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+.comparison table { min-width: 660px; border-collapse: separate; border-spacing: 0; }
+.comparison tr > :first-child { position: sticky; left: 0; width: 21%; background: white; border-right: 1px solid var(--line); }
+.comparison thead th { background: #f6f8fa; }
+.comparison thead tr > :first-child { background: #f6f8fa; }
+.comparison tr > :nth-child(2) { width: 30%; background: var(--tint); color: var(--accent); font-weight: 600; }
+.comparison thead tr > :nth-child(2) { background: var(--accent); color: white; }
+.comparison tr:last-child td, .comparison tbody tr:last-child th { border-bottom: none; }
 .guide { gap: 6%; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); align-items: center; }
 .guide .label { margin-bottom: 8px; }
 .guide .links { font-size: 15px; margin: 20px 0 0; }
@@ -102,7 +111,7 @@ footer { flex-wrap: wrap; padding-bottom: 40px; }
   .intro { font-size: 16px; }
   .products, .guide { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .products { margin: 22px 0 30px; }
-  .guide, .questions { padding: 30px 0; }
+  .guide, .questions, .comparison { padding: 30px 0; }
   .product, .prompt { padding: 20px; }
   .requires { margin-bottom: 16px; }
   .actions { gap: 12px; font-size: 14px; }
@@ -117,7 +126,11 @@ table { border-collapse: collapse; width: 100%; font-size: 14px; }
 caption { text-align: left; color: #606a79; margin-bottom: 8px; }
 th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #d9dfe7; }
 th { font-weight: 600; }
-td:nth-last-child(-n+2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.price-table td:nth-last-child(-n+2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .recommended { display: block; color: #3c6643; font-size: 12px; font-weight: 400; }
 .pricing-note { font-size: 13px; color: #606a79; }
-@media (max-width: 600px) { th, td { padding: 8px 6px; } }
+@media (max-width: 600px) {
+  th, td { padding: 8px 6px; }
+  .comparison tr > :first-child { width: 30vw; max-width: 132px; }
+  .comparison tr > :nth-child(2) { width: min(52vw, 190px); }
+}

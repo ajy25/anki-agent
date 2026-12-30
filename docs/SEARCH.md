@@ -38,7 +38,7 @@ After syncing, choose **Refresh deck**. Desktop refreshes its own index. Automat
 
 ## Move cards to another deck
 
-Finish syncing and quit Anki. In Anki Agent, choose **Move to deck…** or the button showing the selected count above the results. Select a destination or type a new deck name. The summary appears automatically. Review the count, source decks and any warnings, then click **Move cards** at the top of the dialog. The button stays visible while you scroll through the notes.
+Finish syncing and quit Anki, or enable [Live](LIVE.md), pause reviews and close the Browser and editors. In Anki Agent, choose **Move to deck…** or the button showing the selected count above the results. Select a destination or type a new deck name. The summary appears automatically. Review the count, source decks and any warnings, then click **Move cards** at the top of the dialog. The button stays visible while you scroll through the notes.
 
 The move includes all cards for the selected notes within the source deck and its subdecks, even if a card state filter is active. Changing the destination clears the previous summary. Press Enter in the destination field to recheck it. Only the Move button applies the change. Use **Recent changes** to undo a move.
 

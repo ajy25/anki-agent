@@ -23,7 +23,7 @@ def smoke_test(report: Path):
     assert importlib.util.find_spec("webview.platforms.cocoa") is not None
     root = Path(ankiagent.__file__).parent
     for relative in ("templates/setup.html", "templates/index.html", "static/setup.js", "static/setup.css", "static/app.js",
-                     "static/app.css", "ambient_addon.py"):
+                     "static/app.css", "ambient_addon.py", "live.py", "live_addon.py", "native_workspace.py", "native_material.py"):
         assert (root / relative).is_file(), relative
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)

@@ -21,7 +21,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .index_cleanup import staged_index
-from .parse import anki_rows, html_to_text, iter_deck_notes, looks_like_anki_collection, read_collection
+from .parse import anki_rows, desktop_source, html_to_text, iter_deck_notes, looks_like_anki_collection, read_collection
 
 
 load_dotenv()
@@ -159,22 +159,18 @@ def needs_rebuild(
     if not db_path.exists():
         return True
     try:
-        deck_mtime = deck_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-    db_mtime = db_path.stat().st_mtime
-    if deck_mtime > db_mtime:
-        return True
-    try:
         with closing(sqlite3.connect(db_path)) as con:
-            (count,) = con.execute("SELECT COUNT(*) FROM notes").fetchone()
-            if count == 0:
+            if not con.execute("SELECT 1 FROM notes LIMIT 1").fetchone():
                 return True
-            meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
-    except sqlite3.DatabaseError:
+            meta = dict(con.execute("SELECT key, value FROM meta"))
+        if not _matches_scope(meta, deck_path, deck_name):
+            return True
+        cached = json.loads(meta.get("source_signature") or "{}")
+    except (sqlite3.DatabaseError, ValueError, TypeError):
         return True
-    return (not _matches_scope(meta, deck_path, deck_name)
-            or json.loads(meta.get("source_signature") or "{}") != source_signature(deck_path))
+    # Only allow an offline cache for the same collection, deck and schema.
+    signature = source_signature(deck_path)
+    return "database" in signature and cached != signature
 
 
 def _refresh_reviews(db_path: Path, deck_path: Path, deck_name: str | None) -> bool:
@@ -187,10 +183,10 @@ def _refresh_reviews(db_path: Path, deck_path: Path, deck_name: str | None) -> b
         if not _matches_scope(meta, deck_path, deck_name) or meta.get("card_states_available") != "1":
             return False
 
-        with closing(read_collection(deck_path)) as source:
+        signature = source_signature(deck_path)
+        with desktop_source(deck_path) as current, closing(read_collection(current)) as source:
             # One read transaction includes pending WAL entries. Record the signature
             # before reading so a concurrent Anki write still shows as a later change.
-            signature = source_signature(deck_path)
             snapshot_at = datetime.now(timezone.utc).isoformat()
             source.execute("BEGIN")
             data = anki_rows(source, deck_name)
@@ -217,10 +213,10 @@ def _refresh_reviews(db_path: Path, deck_path: Path, deck_name: str | None) -> b
             "UPDATE card_states SET queue=?, type=?, reviews=?, lapses=?, interval_days=? WHERE card_id=?",
             changes,
         )
-        cache.executemany("UPDATE meta SET value=? WHERE key=?", [
-            (json.dumps(signature), "source_signature"),
-            (str(signature["database"][0] / 1e9), "deck_mtime"),
-            (snapshot_at, "snapshot_at"),
+        cache.executemany("INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)", [
+            ("source_signature", json.dumps(signature)),
+            ("deck_mtime", str(signature["database"][0] / 1e9)),
+            ("snapshot_at", snapshot_at),
         ])
     return True
 
@@ -229,6 +225,7 @@ def build(
     deck_path: Path = DECK_PATH,
     db_path: Path = DB_PATH,
     deck_name: str | None = DECK_NAME,
+    *, live: bool = False, desktop: bool = False,
 ) -> dict:
     if not deck_path.exists():
         raise FileNotFoundError(f"Deck file not found: {deck_path}")
@@ -285,7 +282,12 @@ def build(
                 ndeck_batch = []
                 card_batch = []
 
-        for note in iter_deck_notes(deck_path, deck_name=deck_name):
+        def input_notes():
+            from .live import readable
+            with (desktop_source(deck_path) if desktop else readable(deck_path, live)) as source:
+                yield from iter_deck_notes(source, deck_name=deck_name)
+
+        for note in input_notes():
             states_available = states_available and note.cards is not None
             for card in note.cards or []:
                 card_batch.append((card["card_id"], note.guid, card["ordinal"], card["deck"],
@@ -372,7 +374,7 @@ def ensure_built(force: bool = False) -> dict | None:
         except sqlite3.DatabaseError:
             # A damaged or older cache can still be replaced by a fresh build.
             pass
-    return build(deck_path=DECK_PATH, db_path=DB_PATH, deck_name=DECK_NAME)
+    return build(deck_path=DECK_PATH, db_path=DB_PATH, deck_name=DECK_NAME, desktop=True)
 
 
 def main() -> int:

@@ -2,7 +2,7 @@
 
 [Project home](../README.md) · [Install with an assistant](DESKTOP_INSTALL.md#prompt-for-the-user-to-copy) · [Models and pricing](PRICING.md)
 
-This guide covers **Desktop 1.7.1**. Check the [published Mac version](https://ajy25.github.io/anki-agent/#download) if a control is missing. For a first install, sync Anki, install the Mac app, then enter your OpenRouter key and choose a deck. You can skip both optional features and start studying right away.
+This guide covers **Desktop 1.8.0**. Check the [published Mac version](https://ajy25.github.io/anki-agent/#download) if a control is missing. For a first install, sync Anki, install the Mac app, then enter your OpenRouter key and choose a deck. You can skip both optional features and start studying right away.
 
 ## 1. Sync your Anki deck
 
@@ -112,7 +112,7 @@ Ambient is off by default. You can set it up at any time. The installer is inclu
 4. Press **Space** or click **Show Answer** in Anki to see the explanation and citations. If the reply is still loading, you’ll see it as it arrives. You can ask follow-ups until you advance.
 5. Click **Stop Ambient** to return to your usual chat and draft. Switching to Search or hiding the window with the app shortcut also ends the session.
 
-**Upgrading the add-on.** Use version 1.2 of the bundled add-on to start lookahead on the question side. If Desktop shows **Add-on update available**, choose **Update add-on…**, confirm in Anki and restart Anki. Older add-ons still support basic Ambient review.
+**Upgrading the add-on.** Version 1.2 supports lookahead. Update to 1.8.0 to also use [Live](LIVE.md). If Desktop shows **Add-on update available**, choose **Update add-on…**, confirm in Anki and restart Anki. Older add-ons still support basic Ambient review.
 
 **Prepare one card ahead** is on by default. When Anki shows a question, Tutor starts preparing that card and the likely next card in parallel. Flipping reveals only the current explanation. On the next question, Tutor reuses the matching reply or its in-progress request and starts preparing one more card. If Anki changes the order, Tutor discards the prediction. To wait until each question appears, clear the checkbox before starting Ambient. Desktop remembers your choice.
 
@@ -120,7 +120,7 @@ Ambient is off by default. You can set it up at any time. The installer is inclu
 
 **Undo in Anki.** A separate in-memory cache holds the last three completed explanations until you stop Ambient. Both caches reuse only the initial response and keep it hidden until you flip. A matching reply costs no extra tokens. Changes to the indexed text, deck, model, reasoning effort or Ambient instructions require a new explanation.
 
-For each new explanation, Tutor sends indexed card text through OpenRouter to your selected provider. A skipped card or discarded prediction can still use credits. Ambient conversations stay out of saved chat history. The add-on reports review events locally and cannot grade or edit cards.
+For each new explanation, Tutor sends indexed card text through OpenRouter to your selected provider. A skipped card or discarded prediction can still use credits. Ambient conversations stay out of saved chat history. Ambient only reports review events locally. The shared add-on also supports grading and edits when you separately enable [Live](LIVE.md).
 
 If Anki doesn’t show the installation prompt, expand **Having trouble connecting?** and click **Show add-on in Finder**. In Anki, choose **Tools → Add-ons → Install from file** and select **AnkiAgentAmbient.ankiaddon**. If **Anki Agent Ambient Tutor** is already listed, make sure it’s enabled and restart Anki.
 
@@ -170,7 +170,7 @@ Expand **How do the search options differ?** below the search box for a reminder
 - **Start a new conversation:** click **Clear chat**. Tutor settings include the option to clear history when the app closes or opens.
 - **After syncing new cards**, choose **Search → Refresh deck**. If semantic updates are automatic, Desktop embeds new or changed text.
 - **Optional shortcut:** enable **Control + Option + Space** in Setup to show or hide the app. The clear-history preference controls whether reopening starts a fresh conversation.
-- **Move search results to a deck** after syncing and quitting Anki. Choose **Move to deck…**, enter a destination, review the cards and confirm. Open **Recent changes** in that dialog to undo a change. Moves and undo use Anki’s own runtime. Keep Anki closed through verification. If the runtime is missing, launch Anki once to finish installation, then quit it. Custom installations can set `ANKIAGENT_ANKI_PYTHON` to the compatible Anki Python executable.
+- **Move search results to a deck** with [Live](LIVE.md) connected and reviews paused, or after syncing and quitting Anki. Choose **Move to deck…**, enter a destination, review the cards and confirm. Open **Recent changes** in that dialog to undo a change. Wait for verification before resuming reviews or syncing. Moves and undo use Anki’s own runtime. If the runtime is missing, launch Anki once to finish installation, then quit it. Custom installations can set `ANKIAGENT_ANKI_PYTHON` to the compatible Anki Python executable.
 
 ## Update the app
 
@@ -202,9 +202,13 @@ After a successful [Terminal upgrade](DESKTOP_INSTALL.md#2-install-from-terminal
 
 [Report a problem](https://github.com/ajy25/anki-agent/issues) with your app version, macOS version, and the exact error or steps. Remove keys and personal details from screenshots. If asked for logs, open Finder → **Go → Go to Folder…** and enter `~/Library/Application Support/Anki Agent/logs` to find `desktop.log`.
 
+## Review with Live
+
+Install or update the add-on from **Tutor → Ambient**. Restart Anki and check **Tools → Anki Agent Live** once. Anki remembers the choice for this profile until you uncheck it. Open **Tutor → Live** for the current question, grading, flags, Browser and undo. You can leave Ambient off. See [Live setup and safety](LIVE.md).
+
 ## Where your data goes
 
-- Your Anki collection stays on your Mac. Search and Tutor are read-only. Manual moves and undo save a verified collection backup in the app data folder under `desktop-changes`. These local backups contain private study data and take up disk space.
+- Your Anki collection stays on your Mac. The AI tools in Search and Tutor are read-only. Manual Live controls can change flags and scheduling. Manual moves and undo save a verified collection backup in the app data folder under `desktop-changes`. These local backups contain private study data and take up disk space.
 - Optional semantic search sends the selected deck’s note fronts and backs to OpenRouter for embedding and stores the index locally. Semantic queries are embedded too.
 - Questions, conversation context, and relevant card text are sent to the service for the model you select. OpenRouter routes these requests to its model providers. Your account’s routing and data policies apply; Anki Agent does not enforce zero data retention.
 - Keys are stored as plain text in `~/Library/Application Support/Anki Agent/.env`, with access restricted to your Mac account. Keep this file private. The app does not use Keychain.

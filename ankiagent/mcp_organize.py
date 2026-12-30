@@ -14,6 +14,7 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict
 
+from .live import apply_record
 from .mcp_collection import fingerprint, inside, parents, read_source, tag_levels
 from .retrieval import bounded, strings
 
@@ -184,7 +185,7 @@ class Organizer:
                 record = self._history(path.parent.name)
             except ValueError:
                 continue
-            changes.append({k: v for k, v in record.items() if k not in ("moves", "identity", "collection")})
+            changes.append({k: v for k, v in record.items() if k not in ("moves", "identity", "collection", "deck_guard")})
             if len(changes) == limit:
                 break
         return {"changes": changes}
@@ -198,6 +199,8 @@ class Organizer:
         with read_source(self.service) as (con, decks, identity):
             if identity[:2] != record["identity"][:2]:
                 raise ValueError("The collection file was replaced. Review the saved backup.")
+            if any(decks.get(did) != name for name, did in record.get("deck_guard", {}).items()):
+                raise ValueError("Deck identity changed. Cannot safely reverse this batch.")
             for old in record["moves"]:
                 row = con.execute("SELECT c.nid,c.did,c.odid,c.queue,n.guid FROM cards c "
                                   "JOIN notes n ON n.id=c.nid WHERE c.id=?", (old["card_id"],)).fetchone()
@@ -208,7 +211,7 @@ class Organizer:
         return self._summary({"identity": identity, "moves": moves, "new_decks": [], "undo_of": change_id})
 
     def apply_deck_moves(self, preview_id: str, approved_card_count: int, confirmed: bool) -> dict[str, Any]:
-        """WRITE. Only after explicit user approval of this exact preview and count. Quit Anki first.
+        """WRITE. Only after explicit user approval of this exact preview and count. Pause reviews with Live enabled or quit Anki.
         Apply once, with a native backup. For uncertain outcomes check deck_change_history before retrying.
         """
         if not self.python or confirmed is not True:
@@ -218,7 +221,7 @@ class Organizer:
             raise ValueError("Approved count differs. Preview again.")
         source = self.service.collection_path
         if fingerprint(source) != plan["identity"]:
-            raise ValueError("Collection changed. Quit Anki and preview again.")
+            raise ValueError("Collection changed. Pause reviews and preview again.")
         change_id = secrets.token_hex(16)
         folder = self.root / change_id
         folder.mkdir(mode=0o700, parents=True)
@@ -228,15 +231,17 @@ class Organizer:
         path = folder / "record.json"
         atomic_json(path, record)
         try:
-            result = subprocess.run([self.python, "-I", str(WORKER), str(path)], capture_output=True,
-                                    text=True, timeout=180)
+            live = getattr(self.service, "live", False) and apply_record(path, record)
+            if not live:
+                result = subprocess.run([self.python, "-I", str(WORKER), str(path)], capture_output=True,
+                                        text=True, timeout=180)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError(f"Outcome uncertain for {change_id}. Check deck_change_history before retrying.") from exc
         saved = self._history(change_id)
-        if result.returncode or saved["status"] != "applied":
+        if (not live and result.returncode) or saved["status"] != "applied":
             message = saved.get("error", "Outcome uncertain. Check the collection and backup before retrying.")
             raise ValueError(f"Batch {change_id} ({saved['status']}): {message}")
-        response = {"change_id": change_id, "cards_moved": len(plan["moves"]),
+        response = {"change_id": change_id, "backend": "live" if live else "native", "cards_moved": len(plan["moves"]),
                     "backup_dir": str(folder), "undo_of": plan["undo_of"], "status": "applied"}
         try:
             status = self.service.status(refresh=True)

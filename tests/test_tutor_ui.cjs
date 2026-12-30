@@ -1034,6 +1034,17 @@ function study(f, phase, id, extra = {}) {
 }
 const prediction = {cardId:"2", text:"Card 2", reps:0};
 
+test("The Ambient-only add-on can start a session with lookahead without installing Live", async () => {
+  const f = await ambientFixture({status:"ambient_only"});
+  assert.match(f.events.url, /lookahead=1/);
+  assert.equal(f.node("#ambient-dialog").open, false);
+  assert.equal(f.node("#ambient-preview-options").hidden, false);
+  assert.equal(f.requests.length, 0);
+  study(f, "question", 1, {next:prediction});
+  assert.deepEqual(f.requests.map(r => r.payload.ambient_card_id), ["1", "2"]);
+  f.run("stopAmbient()");
+});
+
 test("Lookahead defaults on, remembers opt-out and leaves the older add-on usable", async () => {
   const f = await ambientFixture();
   assert.equal(f.node("#ambient-lookahead").checked, true);
@@ -1540,4 +1551,59 @@ test("Semantic lookup requires an available index and respects keyword-only mode
   const local = f.run("runSearch()");
   assert.match(f.requests[2].url, /^\/api\/search\?/);
   f.requests[2].respond({results:[]}); await local;
+});
+
+test("Reopening Live ignores late history and undo targets from the previous dialog", async (t) => {
+  const {node, run} = fixture();
+  run(`
+    let finishHistory, opening = 0;
+    window.pywebview = {api: {live_review: async action => {
+      if (action === "get_session_history") {
+        if (opening === 1) return new Promise(resolve => { finishHistory = resolve; });
+        return {reviews: []};
+      }
+      return {phase:"question", question:"Prompt " + ++opening, visit:"token" + opening, flag:0};
+    }}};
+    bindLive();
+  `);
+  t.after(() => node("#live-dialog").close());
+  const old = node("#live-toggle").click();
+  await new Promise(setImmediate);
+  node("#live-dialog").close();
+  await node("#live-toggle").click();
+  run("finishHistory({reviews:[{review_id:'old', grade:3}]})");
+  await old;
+  assert.equal(node("#live-question").textContent, "Prompt 2");
+  assert.equal(node("#live-history").textContent, "No grades yet.");
+  assert.equal(node("#live-undo").disabled, true);
+});
+
+test("Live follows the displayed side, grades only that visit and clears stale content", async (t) => {
+  const {node, run, requests} = fixture();
+  run(`
+    let liveCalls = [], liveSide = "question";
+    window.pywebview = {api: {live_review: async (action, args) => {
+      liveCalls.push([action, args]);
+      if (action === "get_session_history") return {reviews: []};
+      if (action === "show_answer") liveSide = "answer";
+      if (action === "answer_card") return {error: "Stale review."};
+      return {phase:liveSide, question:"Prompt", answer:liveSide === "answer" ? "Explanation" : "",
+        visit:liveSide + "-token", deck:"Study", card_id:5, flag:0};
+    }}};
+    bindLive();
+  `);
+  t.after(() => node("#live-dialog").close());
+  await node("#live-toggle").click();
+  assert.equal(node("#live-question").textContent, "Prompt");
+  assert.equal(node("#live-answer").hidden, true);
+  assert.equal(node("#live-grades").hidden, true);
+  await node("#live-flip").click();
+  assert.equal(node("#live-answer").textContent, "Explanation");
+  assert.equal(node("#live-grades").hidden, false);
+  await node("#live-grades").listeners.click({target:{dataset:{grade:"3"}}});
+  assert.deepEqual(JSON.parse(run("JSON.stringify(liveCalls.at(-1))")), ["answer_card", {visit:"answer-token",grade:3}]);
+  assert.match(node("#live-status").textContent, /Stale review/);
+  assert.equal(node("#live-answer").textContent, "");
+  assert.equal(node("#live-actions").hidden, true);
+  assert.equal(requests.length, 0);
 });

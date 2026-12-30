@@ -10,6 +10,10 @@ Keep the existing server entry and its profile, scope, cache directory and inter
 
 The indexed tools work without the native Anki module. The new card tools require an available native collection and a compatible Python interpreter with Anki installed. On macOS the server looks for Anki's launcher runtime. For another installation, append `--anki-python /absolute/path/to/python` to the server arguments. Use `--read-only` alongside it to limit access to reads. Tests use Anki 25.9.4. [Installation and profile selection](MCP.md#quick-start).
 
+## Follow an open review
+
+To [add Live to an existing connection](LIVE.md#existing-mcp-connection), keep your current registration and search index. With Live enabled, ask “What card am I on?” or “Show these cards in the Browser.” For a batch, capture the Browser selection using `get_browser_selection`, then use those exact IDs in `select_cards`. Close the Browser before applying. Only flip, grade, flag or undo when requested for that specific card. Verify submitted grades with `get_session_history`.
+
 ## Organize a curated set
 
 > Find the cards under three pharmacology tags across the source deck. Include suspended cards without unsuspending them. Show any cards that match two branches and let me pick their destinations.
@@ -63,12 +67,29 @@ No criteria means the entire configured scope. Pass a prior selection ID to refi
 
 - **Card** — Use `suspend` true or false and `flag` 1–7 or 0 to clear. Filtered cards are skipped. Suspended cards need explicit inclusion except when requesting unsuspension. Unbury buried cards in Anki before changing suspension.
 - **Note** — `add_tags`, `remove_tags`, `set_fields` and `append_fields` affect whole notes. Each note is edited once. If affected siblings fall outside the selection, review them and explicitly set `allow_siblings=true`. Filtered or out-of-scope siblings block the note edit. Changes that alter card identities or cloze ordinals are rejected.
-- **Deck** — Pass a `decks` array alone. Use `{"action":"create","deck":"Study::Week 1::Lecture 1"}` for nested creation. To rename, use `{"action":"rename","deck":"Study::Old","value":"Study::New"}` as the only action. Create destination parents separately. The configured root cannot be renamed.
+- **Deck** — Pass a `decks` array alone. Use `{"action":"create","deck":"Study::Week 1::Lecture 1"}` for nested creation. Group renames in a single preview as shown below.
 - **Preset** — Preview `{"decks":[{"action":"preset","deck":"Study::Images","value":"Rapid Learn","recursive":true}]}` to assign an existing preset to all normal decks in the subtree. This does not change the shared preset definition or reschedule existing cards.
+
+### Rename multiple decks
+
+Use one `preview_changes` call for up to 500 renames. Put each original full path in `deck` and its final full path in `value`. For example, to renumber two lectures together, pass
+
+```json
+{
+  "decks": [
+    {"action": "rename", "deck": "Study::00a. Anesthetics", "value": "Study::01. Anesthetics"},
+    {"action": "rename", "deck": "Study::00b. Analgesics", "value": "Study::02. Analgesics"}
+  ]
+}
+```
+
+Children follow the renamed parent unless they have their own entry. For a child with its own entry, use the original parent in `deck` and the final parent in `value`. Swapping two names is supported. Each final path must be unique, and every destination parent must exist in the resulting tree. Create missing parents and change presets in separate batches. The configured root and subtrees containing filtered decks cannot be renamed.
+
+Page through `inspect_changes` to review the full mapping. Request **one approval for the batch** and submit its preview ID and complete counts once to `apply_changes`. A conflict blocks the entire preview. One backup and one change ID cover all renames. Use `preview_undo` with that ID to review a reversal of the entire batch.
 
 ### Approval, verification and recovery
 
-Finish syncing and quit Anki before the final preview. Keep Anki closed until verification finishes. Use `inspect_changes` to page through exact edits. The `cards` count includes affected siblings, `notes` counts note writes, `decks` counts explicit deck changes and newly created decks, and `media` counts distinct staged image names. Supply the returned `preview_id`, the entire `counts` object as `approved_counts`, and `confirmed=true` only after approval. Confirmation is a client assertion. Human consent must be enforced by the client. A preview expires after ten minutes, restart, source changes, use or eviction beyond five plans.
+Finish syncing and pause reviews with Live enabled or quit Anki before the final preview. Keep the collection unchanged until verification finishes. Use `inspect_changes` to page through exact edits. The `cards` count includes affected siblings, `notes` counts note writes, `decks` counts explicit deck changes and newly created decks, and `media` counts distinct staged image names. Supply the returned `preview_id`, the entire `counts` object as `approved_counts`, and `confirmed=true` only after approval. Confirmation is a client assertion. Human consent must be enforced by the client. A preview expires after ten minutes, restart, source changes, use or eviction beyond five plans.
 
 AnkiAgent verifies the source identity, selection, planned effects and counts again before writing. It checks the native backup archive and its collection payload. All collection changes use native Anki operations. Verification checks card placement, sibling identity, scheduling and review records as applicable. Sync in Anki afterward. A current card-only index can refresh without rebuilding full-text data. Other changes use a full refresh.
 

@@ -14,7 +14,7 @@
   <meta property="og:image" content="https://ajy25.github.io/anki-agent/demo-poster.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=study-guides">
+  <link rel="stylesheet" href="style.css?v=mcp-comparison">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -54,7 +54,7 @@
           <a class="primary" href="#mcp">Set up MCP <span aria-hidden="true">↓</span></a>
           <a href="anki-mcp-server.html">Anki MCP guide</a>
         </div>
-        <p class="meta">Source version __MCP_VERSION__ · Local edits on by default · <a href="#demo">Watch MCP</a></p>
+        <p class="meta">Source version __MCP_VERSION__ · Local edits on by default · <a href="#demo">Watch MCP</a> · <a href="#compare">Compare tools</a></p>
       </section>
       <section class="product desktop" id="download" aria-labelledby="desktop-title">
         <div class="label">
@@ -72,21 +72,48 @@
       </section>
     </div>
 
+    <section class="comparison mcp" id="compare" aria-labelledby="compare-title">
+      <h2 id="compare-title">Why choose Anki Agent MCP?</h2>
+      <p>Paste the IDs of questions you missed and ask <strong>“Which ones already have cards? Show me what you’d move into my review deck.”</strong> Your assistant can check exact tag matches first, then look for related notes by topic.</p>
+      <div class="comparison-table" role="region" aria-labelledby="compare-title" tabindex="0">
+        <table aria-labelledby="compare-title">
+          <thead>
+            <tr>
+              <th scope="col">Study task</th>
+              <th scope="col">Anki Agent MCP</th>
+              <th scope="col"><a href="https://ankiweb.net/shared/info/124672614">AnkiMCP Server add-on</a></th>
+              <th scope="col"><a href="https://github.com/FooSoft/anki-connect#anki-connect">AnkiConnect</a></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Connect an assistant</th><td>Local MCP, no add-on required</td><td>MCP inside Anki, with an optional remote tunnel</td><td>HTTP API for apps and scripts</td></tr>
+            <tr><th scope="row">Search with Anki closed</th><td>Yes, from your synced collection</td><td>Requires Anki open</td><td>Requires Anki open</td></tr>
+            <tr><th scope="row">Find related cards</th><td>Keyword, tag or optional semantic search</td><td>Anki search syntax</td><td>Anki search syntax</td></tr>
+            <tr><th scope="row">Match missed questions</th><td>Up to 100 tagged IDs, with gaps listed</td><td>Search by tag</td><td>Search by tag</td></tr>
+            <tr><th scope="row">Move cards in bulk</th><td>Preview, approve, back up and verify</td><td>Direct move tool and Anki undo</td><td>Direct API call</td></tr>
+            <tr><th scope="row">Read the card on screen</th><td>Live returns the answer only after you flip</td><td>Answer hidden unless explicitly requested</td><td>Current card API</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="meta">Anki Agent can search and organize cards with Anki closed. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md">Live</a> requires Anki open and our optional add-on on macOS or Linux. The <a href="https://github.com/ankimcp/anki-mcp-server-addon#readme">AnkiMCP Server add-on</a> (AnkiWeb 124672614) runs independently of AnkiConnect.</p>
+    </section>
+
     <section class="guide mcp" id="mcp" aria-labelledby="mcp-title">
       <div>
         <p class="label">Anki Agent MCP</p>
         <h2 id="mcp-title">Install with an assistant</h2>
-        <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync Anki on this computer, then give <a href="https://github.com/ajy25/anki-agent">this GitHub link</a> and the setup prompt to ChatGPT Work, Claude Code, Antigravity or another assistant with local terminal and MCP access.</p>
-        <p>Reconnect after setup and ask <strong>“How many mature cards do I have, excluding suspended cards?”</strong></p>
+        <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync your profile, quit Anki and paste the setup prompt into ChatGPT Work, Claude Code, Antigravity or another assistant with local terminal and MCP access.</p>
+        <p>Choose <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md#enable-live-for-a-profile">Live</a> on macOS or Linux to ask <strong>“What card am I on?”</strong> during review. Your assistant will guide you through the add-on setup. Standard MCP works with Anki closed.</p>
         <p>Optional <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#optional-vector-search">MCP vector search</a> finds related concepts even when the wording differs. During setup, choose a local model download, OpenRouter or skip.</p>
         <p class="links"><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#quick-start">Manual setup</a> · <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md#upgrade-without-replacing-your-settings">Upgrade MCP</a></p>
       </div>
       <div class="prompt">
         <blockquote id="install-prompt">Install Anki Agent MCP from https://github.com/ajy25/anki-agent
 Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
-Run install_mcp.py for this client with guarded writes enabled. Ask if the profile or deck is unclear.
-During setup, preview optional semantic search. Explain why it helps and let me choose a local download, OpenRouter or skip before indexing.
-Leave my cards unchanged. Verify collection_status and report the scope, note count and write access without showing card text.</blockquote>
+Run install_mcp.py for this client with guarded writes enabled unless I already chose read-only. Ask if the profile or deck is unclear.
+Offer Live so I can ask what card I'm on. If I opt in, prepare the add-on, give me its exact path and walk me through the Anki menus and client restart.
+Preview optional semantic search separately. Explain the cost and let me choose a local download, OpenRouter or skip.
+Leave my cards unchanged. After reconnecting, verify collection_status and, for Live, get_reviewer_state. Report scope, note count and access without showing card text.</blockquote>
         <div class="copy-tools" hidden>
           <button type="button">Copy MCP prompt</button>
           <span role="status"></span>
@@ -108,8 +135,9 @@ Leave my cards unchanged. Verify collection_status and report the scope, note co
         <ul>
           <li><strong>Tutor</strong> searches the deck on every turn. Choose reasoning effort beside the model picker. Free Router uses automatic effort.</li>
           <li><strong>Semantic search</strong> finds related concepts. Check the estimated cost before clicking <strong>Build index</strong>.</li>
-          <li><strong>Ambient Tutor</strong> reveals an explanation when you flip. In <strong>Tutor → Ambient</strong>, install or update the optional add-on to version 1.2. <strong>Prepare one card ahead</strong> starts when the question appears. It defaults on and can use credits for skipped predictions. <strong>Again</strong> can reuse the explanation and citations until Good, Easy, the next study day or quitting Desktop.</li>
+          <li><strong>Ambient Tutor</strong> reveals an explanation when you flip. In <strong>Tutor → Ambient</strong>, install or update the bundled add-on. <strong>Prepare one card ahead</strong> starts when the question appears. It defaults on and can use credits for skipped predictions. <strong>Again</strong> can reuse the explanation and citations until Good, Easy, the next study day or quitting Desktop.</li>
         </ul>
+        <p><strong>Live review</strong> requires Desktop 1.8.0 or later. Enable <strong>Tools → Anki Agent Live</strong> in Anki, then open <strong>Tutor → Live</strong> to flip, grade or flag the current card. Live and Ambient share one add-on.</p>
         <p>Ambient aims for about 150 words. Cards naming several drugs can go longer so each gets its own indications, mechanism, adverse effects and precautions. <strong>Tell them apart</strong> compares similar concepts with a distinguishing clue and citation for each. The last line shows the reviewed card’s yield tag. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#customize-tutor-and-track-usage">Customize Tutor</a>.</p>
         <details id="desktop-agent">
           <summary>Install Desktop with an assistant</summary>
@@ -161,8 +189,8 @@ Check the installed version and local deck access without paid requests or showi
       </details>
       <details>
         <summary>Can either product change my cards?</summary>
-        <p><strong>MCP</strong> enables edits by default for local Anki collections. Review each preview before approving it. Quit Anki before applying changes. For read-only access, ask your assistant to use <code>--read-only</code>. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Review editing permissions</a>.</p>
-        <p><strong>Desktop</strong> keeps Search and Tutor read-only. Finish syncing and quit Anki before moving cards or undoing a move. Desktop makes a backup first.</p>
+        <p><strong>MCP</strong> enables edits by default for local Anki collections. Review each preview before approving it. For read-only access, ask your assistant to use <code>--read-only</code>. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md">Review editing permissions</a>.</p>
+        <p><strong>Desktop</strong> backs up your collection before moving cards or undoing a move. For either product, finish syncing and quit Anki before applying a batch, or pause reviews and close editors with <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md#edit-an-open-collection">Live connected</a>.</p>
       </details>
       <details id="startup">
         <summary>When does Desktop rebuild my deck index?</summary>

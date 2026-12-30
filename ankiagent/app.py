@@ -427,9 +427,13 @@ def api_anki_status():
     """Read-only runtime check for manual moves."""
     from . import desktop_collection
     try:
-        desktop_collection.snapshot(ingest.DECK_PATH)
-        desktop_collection.runtime()
-        response = jsonify({"connected": True, "backend": "native"})
+        from .live import call
+        if call(ingest.DECK_PATH, ingest.DECK_NAME, "get_reviewer_state", optional=True):
+            response = jsonify({"connected": True, "backend": "live"})
+        else:
+            desktop_collection.snapshot(ingest.DECK_PATH)
+            desktop_collection.runtime()
+            response = jsonify({"connected": True, "backend": "native"})
     except Exception as e:
         response = app.make_response(_anki_error(e))
     response.headers["Cache-Control"] = "no-store"

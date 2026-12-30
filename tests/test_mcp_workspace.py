@@ -83,6 +83,88 @@ class WorkspaceTests(unittest.TestCase):
     def commit(self, plan):
         return self.w.apply_changes(plan["preview_id"], plan["counts"], True)
 
+    def test_fsrs_mixed_sources_and_undo(self):
+        # Equal FSRS settings under different preset names, a deck-level override,
+        # and a different parameter vector with the same retention.
+        self.native("""
+from anki.collection import Collection
+import sys
+c = Collection(sys.argv[1])
+c.set_config("fsrs", True)
+for name in ("Equivalent", "Override", "Different"):
+    preset = c.decks.add_config(name)
+    if name == "Different":
+        preset["fsrsParams6"] = [0.25,1.29,2.30,8.29,6.41,0.83,3.01,0.001,1.87,0.16,
+                                 0.79,1.48,0.06,0.26,1.64,0.60,1.87,0.54,0.09,0.06,0.16]
+        c.decks.update_config(preset)
+    deck = c.decks.get(c.decks.add_normal_deck_with_name("Study::" + name).id)
+    deck["conf"] = preset["id"]
+    if name != "Different":
+        deck["desiredRetention"] = 85 if name == "Override" else 90
+    c.decks.update_dict(deck)
+    n = c.new_note(c.models.by_name("Basic"))
+    n["Front"] = name
+    n.tags = ["Memory"]
+    c.add_note(n, deck["id"])
+    card = c.get_card(n.card_ids()[0])
+    card.custom_data = '{"test":1}'
+    c.update_card(card)
+    card.start_timer()
+    c.sched.answerCard(card, 4)
+c.sched.suspend_cards([card.id])
+c.close()
+""")
+        query = "select n.flds,c.data from cards c join notes n on n.id=c.nid where c.reps>0"
+        def states():
+            return {name.split(chr(31))[0]: json.loads(data) for name, data in self.rows(query)}
+        schedule = "select id, due, ivl, reps, queue, lapses, flags from cards order by id"
+        log = "select * from revlog order by id"
+        original, dates, reviews = states(), self.rows(schedule), self.rows(log)
+        self.assertEqual(len(reviews), 3)
+        self.assertEqual(original["Override"]["dr"], 0.85)
+        self.assertEqual(original["Equivalent"]["dr"], 0.9)
+        self.assertTrue(all("s" in d and "cd" in d for d in original.values()))
+        sel = self.w.select_cards(Criteria(tags=["Memory"]))
+        plan = self.w.preview_changes(sel["selection_id"], Changes(
+            destination="Study::Destination", create_missing_decks=True, include_suspended=True))
+        self.assertEqual(plan["fsrs_recomputations"], 2)
+        self.assertEqual(states(), original)
+        result = self.commit(plan)
+        expected = dict(original)
+        for name in ("Override", "Different"):
+            expected[name] = {k: v for k, v in original[name].items() if k not in {"s","d","dr","decay"}}
+        self.assertEqual(states(), expected)
+        self.assertEqual((self.rows(schedule), self.rows(log)), (dates, reviews))
+        self.commit(self.w.preview_undo(result["change_id"]))
+        self.assertEqual(states(), expected)
+        self.assertEqual((self.rows(schedule), self.rows(log)), (dates, reviews))
+        self.assertEqual(self.w.select_cards(Criteria(decks=["Study::Destination"]))["total"], 0)
+
+    def test_fsrs_verification_rejects_unrelated_changes(self):
+        from ankiagent.mcp_organize import WORKER
+        self.native(f"""
+import sys
+sys.path.insert(0, {str(WORKER.parent)!r})
+import native_moves as moves
+from unittest.mock import patch
+import json
+old = dict(s=4.2, d=3.1, dr=0.9, decay=0.154, pos=4, lrt=1234, cd='{{}}')
+clean = dict(pos=4, lrt=1234, cd='{{}}')
+def snapshot(data, due=7, queue=2, log="same"):
+    return {{1: [due, json.dumps(data), queue]}}, log
+before = snapshot(old)
+for actual, allowed in [(snapshot(clean), set()), (snapshot(clean, due=8), {{1}}),
+                        (snapshot(clean, queue=-1), {{1}}), (snapshot(clean, log="different"), {{1}}),
+                        (snapshot(dict(clean, cd="changed")), {{1}}), (snapshot(dict(clean, lrt=0)), {{1}}),
+                        (snapshot(dict(clean, d=1)), {{1}}), (snapshot(dict(old, s=10)), {{1}})]:
+    with patch.object(moves, "schedule", return_value=actual):
+        try:
+            moves.verify_schedule(None, before, allowed)
+        except ValueError:
+            continue
+        raise AssertionError(actual)
+""")
+
     def test_exact_cards_approval_siblings_and_reversal(self):
         before = self.path.read_bytes()
         sel = self.w.select_cards(Criteria(tags=["Test"], ordinals=[2]), render=True)
@@ -218,6 +300,96 @@ class WorkspaceTests(unittest.TestCase):
                 self.w.preview_changes(
                     notes=[Material(deck="Study", external_id="broken", model="Cloze", fields={"Text": text})]
                 )
+
+    def rename_batch(self, pairs):
+        return self.w.preview_changes(decks=[
+            DeckEdit(action="rename", deck=old, value=new) for old, new in pairs])
+
+    def test_nested_renames_and_swaps_are_order_independent(self):
+        a, b = "Study::Source", "Study::Other"
+        self.commit(self.w.preview_changes(decks=[
+            DeckEdit(action="create", deck=path) for path in
+            [a + "::Old::Leaf", a + "::Inherited", b + "::Child"]]))
+        self.commit(self.w.preview_changes(decks=[
+            DeckEdit(action="preset", deck=a, value="Rapid Learn", recursive=True)]))
+        def snapshot():
+            return {did: (name.replace(chr(31), "::"), kind)
+                    for did, name, kind in self.rows("select id, name, kind from decks")}
+        original = snapshot()
+        pairs = [(a + "::Old", b + "::New"), (b, a), (a, b)]
+        plan = self.rename_batch(pairs)
+        self.assertEqual(plan["counts"], dict(decks=3, cards=23, notes=0, media=0))
+        details = self.w.inspect_changes(plan["preview_id"])["items"]
+        self.assertEqual(details[0]["children"], [a + "::Old::Leaf"])
+        self.assertEqual(details[2]["children"], [a + "::Inherited"])
+        result = self.commit(plan)
+        expected = dict(pairs + [(a + "::Old::Leaf", b + "::New::Leaf"),
+                                 (a + "::Inherited", b + "::Inherited"), (b + "::Child", a + "::Child")])
+        self.assertEqual(snapshot(), {k: (expected.get(name, name), kind) for k, (name, kind) in original.items()})
+        self.commit(self.w.preview_undo(result["change_id"]))
+        self.assertEqual(snapshot(), original)
+
+    def test_invalid_rename_batches_reject_every_edit(self):
+        a, b = "Study::Source", "Study::Other"
+        self.commit(self.w.preview_changes(decks=[
+            DeckEdit(action="create", deck=b), DeckEdit(action="create", deck=a + "::Child")]))
+        before = self.path.read_bytes()
+        for pairs in (
+            [(a, "Study::A"), (a, "Study::B")],
+            [(a, "Study::A"), (b, "Study::a")],
+            [(a, "Study::A"), (b, "Study::A::Child")],
+            [(a, "Study::A"), (b, "Study::Missing::B")],
+            [(a, "Study::A"), (b, "Other::B")],
+            [(a, "Study::A"), (b, b + "::Inside")],
+            [(a, "Study::A"), ("Study", "Study::B")],
+            [(a, b)],
+        ):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                self.rename_batch(pairs)
+        with self.assertRaisesRegex(ValueError, "separately"):
+            self.w.preview_changes(decks=[DeckEdit(action="create", deck="Study::C"),
+                                         DeckEdit(action="rename", deck=a, value="Study::A")])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_rename_rollback_and_changed_subtree_undo(self):
+        import ankiagent.mcp_workspace as module
+        a, b = "Study::Source", "Study::Other"
+        self.commit(self.w.preview_changes(decks=[DeckEdit(action="create", deck=b)]))
+        sql = "select id, name, kind from decks order by id"
+        original = self.rows(sql)
+        for fn in ("native_moves.py", "native_material.py"):
+            (self.root / fn).write_bytes(module.WORKER.with_name(fn).read_bytes())
+        worker = self.root / "worker.py"
+        marker = '        s.col.decks.rename(s.normal[d["before"]], d["after"])'
+        worker.write_text(module.WORKER.read_text().replace(
+            marker, marker + '\n        raise ValueError("rename interrupted")'))
+        pairs = [(a, b), (b, a)]
+        plan = self.rename_batch(pairs)
+        with patch.object(module, "WORKER", worker), self.assertRaisesRegex(ValueError, "rolled_back"):
+            self.commit(plan)
+        self.assertEqual(self.rows(sql), original)
+        result = self.commit(self.rename_batch(pairs))
+        self.commit(self.w.preview_changes(decks=[DeckEdit(action="create", deck=b + "::Added")]))
+        with self.assertRaisesRegex(ValueError, "subtree changed"):
+            self.w.preview_undo(result["change_id"])
+
+    def test_undo_rejects_reused_deck_names(self):
+        a, b = "Study::Empty", "Study::Renamed"
+        self.commit(self.w.preview_changes(decks=[DeckEdit(action="create", deck=a)]))
+        renamed = self.commit(self.rename_batch([(a, b)]))
+        self.commit(self.rename_batch([(b, "Study::Elsewhere")]))
+        self.commit(self.w.preview_changes(decks=[DeckEdit(action="create", deck=b)]))
+        with self.assertRaisesRegex(ValueError, "Deck identity changed"):
+            self.w.preview_undo(renamed["change_id"])
+
+        # Moving every card away leaves an empty source path that can also be reused.
+        source = "Study::Source"
+        token = self.w.select_cards(Criteria(decks=[source]))["selection_id"]
+        moved = self.commit(self.w.preview_changes(token, Changes(destination="Study")))
+        self.commit(self.rename_batch([(source, "Study::Original")]))
+        self.commit(self.w.preview_changes(decks=[DeckEdit(action="create", deck=source)]))
+        with self.assertRaisesRegex(ValueError, "Deck identity changed"):
+            self.w.preview_undo(moved["change_id"])
 
     def test_presets_rename_and_undo(self):
         plan = self.w.preview_changes(

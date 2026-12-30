@@ -1,4 +1,5 @@
 """Check public download selection and project-site paths before deployment."""
+import html
 import importlib.util
 import re
 import runpy
@@ -103,12 +104,36 @@ class SiteBuildTests(unittest.TestCase):
             self.assertIn("/releases/download/v1.5.1/", desktop)
             self.assertNotIn("/releases/download/v1.6.0/", page)
 
+    def test_mcp_comparison_matches_readme(self):
+        readme = (site.ROOT / "README.md").read_text()
+        section = readme.split("### Why choose Anki Agent MCP?", 1)[1].split("\n### ", 1)[0]
+        rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("|")]
+        self.assertGreaterEqual(len(rows), 3)
+        del rows[1]  # Markdown header separator
+        expected = [[re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", cell.strip().replace("**", ""))
+                     for cell in row] for row in rows]
+        with tempfile.TemporaryDirectory() as tmp:
+            site.build(Path(tmp), [release("1.7.1")])
+            page = (Path(tmp) / "index.html").read_text()
+        comparison = page.split('id="compare"', 1)[1].split("</section>", 1)[0]
+        actual = [[html.unescape(re.sub("<[^>]+>", "", cell))
+                   for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
+                  for row in re.findall("<tr>(.*?)</tr>", comparison, re.S)]
+        self.assertEqual(actual, expected)
+        self.assertIn('href="https://ankiweb.net/shared/info/124672614"', comparison)
+        self.assertIn('href="https://github.com/ankimcp/anki-mcp-server-addon#readme"', comparison)
+        self.assertEqual(comparison.count('scope="col"'), 4)
+        self.assertEqual(comparison.count('scope="row"'), len(rows) - 1)
+        for url in re.findall(r"\]\((https://[^)]+)\)", section):
+            self.assertIn(f'href="{url}"', comparison)
+
     def test_agent_setup_prompt_matches_readme(self):
         readme = (site.ROOT / "README.md").read_text()
         page = (site.ROOT / "site/public/index.html").read_text()
         prompt = re.search(r'<blockquote id="install-prompt">(.*?)</blockquote>', page, re.S)[1]
         for instruction in ("full repo", "Never download individual Python files", "install_mcp.py",
-                            "guarded writes enabled", "collection_status", "Leave my cards unchanged"):
+                            "guarded writes enabled", "collection_status", "Leave my cards unchanged",
+                            "Offer Live", "exact path", "client restart", "get_reviewer_state"):
             self.assertIn(instruction, prompt)
         self.assertIn("docs/MCP.md", prompt)
         self.assertIn(f"```text\n{prompt}\n```", readme)

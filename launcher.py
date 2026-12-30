@@ -140,6 +140,21 @@ def _ambient_package():
 
 
 class Api:
+    def live_review(self, action, args):
+        """Only expose specific reviewer actions to our own Desktop webview."""
+        from ankiagent import live
+        if (not manager or manager.status != "ready" or not window
+                or not URL or (window.get_current_url() or "").split("?", 1)[0] != URL.split("?", 1)[0]
+                or action not in live.READS + live.CONTROLS or not isinstance(args, dict)):
+            return {"error": "Open Tutor to start a live review."}
+        try:
+            with manager.lock:
+                if manager.status != "ready":
+                    return {"error": "Wait for setup to finish."}
+                return live.call(manager.config["deck_path"], manager.config.get("deck_name"), action, **args)
+        except (TypeError, ValueError, OSError) as exc:
+            return {"error": str(exc)}
+
     def open_ambient_addon(self):
         """Open only our bundled package in Anki's own confirmation dialog."""
         subprocess.run(["/usr/bin/open", "-a", "Anki", _ambient_package()], check=True, timeout=10)
