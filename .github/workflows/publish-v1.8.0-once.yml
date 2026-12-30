@@ -1,0 +1,139 @@
+name: Publish verified Anki Agent v1.8.0 once
+
+on:
+  push:
+    branches: ['publish-v1.8.0-80ffb63']
+    paths: ['.github/workflows/publish-v1.8.0-once.yml']
+
+permissions: {}
+concurrency: publish-anki-agent-180-once
+
+env:
+  TARGET: '80ffb638dc32d5689c261d528eb7461c064e869a'
+
+jobs:
+  checks:
+    if: github.repository == 'ajy25/anki-agent' && github.event.before == '80ffb638dc32d5689c261d528eb7461c064e869a'
+    runs-on: ubuntu-latest
+    timeout-minutes: 135
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful CI and release draft for the exact revision
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, subprocess, time, os
+
+          runs = [(52829962194, "ci.yml", "push"), (52830127236, "release.yml", "workflow_dispatch")]
+          for attempt in range(240):
+              pending = []
+              for run_id, file, event in runs:
+                  run = json.loads(subprocess.check_output(["gh", "api", f"repos/ajy25/anki-agent/actions/runs/{run_id}"]))
+                  if (run["id"] != run_id or run["head_sha"] != os.environ["TARGET"] or run["head_branch"] != "main"
+                          or run["event"] != event or run["path"] != ".github/workflows/" + file):
+                      raise SystemExit("Unexpected release run or revision")
+                  if run["status"] != "completed":
+                      pending.append(run_id)
+                  elif run["conclusion"] != "success":
+                      raise SystemExit(f"Run {run_id} ended with {run['conclusion']}")
+              if not pending:
+                  print("Both required runs passed.")
+                  break
+              if attempt % 10 == 0:
+                  print("Waiting for", pending, flush=True)
+              time.sleep(30)
+          else:
+              raise SystemExit("Timed out waiting for the two required runs")
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Anki-Agent-macOS-arm64-preview
+          path: verified
+          github-token: ${{ github.token }}
+          run-id: '52830127236'
+      - name: Check version, build revision, pinned dependencies, smoke tests and checksums
+        run: python3 packaging/release_checks.py --tag v1.8.0 --revision "$TARGET" --artifacts verified
+      - name: Match each draft asset byte for byte and publish this Mac prerelease
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, subprocess, time
+          from pathlib import Path
+
+          repo = "repos/ajy25/anki-agent"
+          tag = "v1.8.0"
+          target = os.environ["TARGET"]
+          stem = "Anki-Agent-1.8.0-macOS-arm64-preview"
+          names = {stem + ext for ext in (".dmg", ".zip", ".json")}
+
+          def require(test, message):
+              if not test:
+                  raise SystemExit(message)
+
+          def api(path, *args):
+              return json.loads(subprocess.check_output(["gh", "api", f"{repo}/{path}", *args]))
+
+          def draft():
+              matches = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
+              require(len(matches) == 1, "Expected exactly one matching release")
+              r = matches[0]
+              require(r["draft"] and r["prerelease"] and r["target_commitish"] == target, "Wrong draft state or target")
+              require(r["name"] == "Anki Agent v1.8.0 — Mac preview", "Unexpected release title")
+              notes = Path("packaging/RELEASE_NOTES.md").read_text()
+              require(r["body"].replace("\r\n", "\n").strip() == notes.strip(), "Release notes changed")
+              assets = r["assets"]
+              require(len(assets) == 3 and {a["name"] for a in assets} == names, "Expected DMG, ZIP and manifest")
+              require(all(a["state"] == "uploaded" for a in assets), "Incomplete upload")
+              return r["id"], {a["name"]: (a["id"], a["size"], a["updated_at"]) for a in assets}
+
+          require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == target, "Wrong checkout")
+          release, assets = draft()
+          for name, (asset, size, _) in assets.items():
+              original = Path("verified") / name
+              require(original.stat().st_size == size, "Asset size changed")
+              uploaded = subprocess.check_output(["gh", "api", f"{repo}/releases/assets/{asset}",
+                                                  "-H", "Accept: application/octet-stream"])
+              require(uploaded == original.read_bytes(), f"Uploaded asset mismatch: {name}")
+
+          require(draft() == (release, assets), "Draft changed during verification")
+          require(api("branches/main")["commit"]["sha"] == target, "main moved")
+          require(not any(ref["ref"] == "refs/tags/" + tag for ref in api("git/matching-refs/tags/" + tag)),
+                  "Tag already exists")
+          published = api(f"releases/{release}", "-X", "PATCH", "-F", "draft=false", "-F", "prerelease=true",
+                          "-f", "target_commitish=" + target, "-f", "make_latest=false")
+          require(not published["draft"] and published["prerelease"] and published["tag_name"] == tag, "Publication failed")
+          for attempt in range(12):
+              if any(ref["ref"] == "refs/tags/" + tag and ref["object"]["sha"] == target
+                     for ref in api("git/matching-refs/tags/" + tag)):
+                  break
+              time.sleep(5)
+          else:
+              raise SystemExit("Check the published tag before refreshing Pages")
+          print(published["html_url"])
+
+  refresh-pages:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh downloads on the main website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/ajy25/anki-agent/actions/workflows/pages.yml/dispatches -f ref=main
