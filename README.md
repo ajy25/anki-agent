@@ -11,6 +11,13 @@ Sync Anki on your computer, then install either product or use both.
 
 [How to connect an AI assistant to Anki](https://ajy25.github.io/anki-agent/anki-mcp-server.html) · [How to study with the Anki AI tutor](https://ajy25.github.io/anki-agent/anki-ai-tutor.html)
 
+### Optional Anki add-on for Live and Ambient Tutor
+
+In Anki 25.09.4 or later, choose **Tools → Add-ons → Get Add-ons**, paste [**1115347001**](https://ankiweb.net/shared/info/1115347001) and restart Anki. Already installed from a file? Keep that copy. Standard search and chat work without this add-on.
+
+- **[Live](docs/LIVE.md)** on macOS or Linux lets your assistant see the current card on request. Configure Anki Agent MCP with `--live`, check **Tools → Anki Agent Live** in your profile and restart your assistant with Anki open.
+- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** on Apple silicon Macs shows explanations after you flip. Open **Tutor → Ambient** in Anki Agent Desktop. You can leave Live off.
+
 ## Demos
 
 | Anki Agent MCP · 60 seconds | Ambient Tutor · 40 seconds |
@@ -46,7 +53,7 @@ Sync your profile and quit Anki. Paste this message into **ChatGPT Work, Claude 
 Install Anki Agent MCP from https://github.com/ajy25/anki-agent
 Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
 Run install_mcp.py for this client with guarded writes enabled unless I already chose read-only. Ask if the profile or deck is unclear.
-Offer Live so I can ask what card I'm on. If I opt in, prepare the add-on, give me its exact path and walk me through the Anki menus and client restart.
+Offer Live so I can ask what card I'm on. If I opt in, use --live and walk me through Get Add-ons → 1115347001 and the client restart. Reuse an existing install. For a file install, give me the exact path instead.
 Preview optional semantic search separately. Explain the cost and let me choose a local download, OpenRouter or skip.
 Leave my cards unchanged. After reconnecting, verify collection_status and, for Live, get_reviewer_state. Report scope, note count and access without showing card text.
 ```
@@ -72,6 +79,7 @@ Install Anki Agent Desktop on my Mac using https://github.com/ajy25/anki-agent/b
 Ask where to install it, then run install_desktop.py with --destination for that folder.
 Verify the download and preserve my settings, cards and MCP configuration.
 Let me enter my OpenRouter key in Setup. Ask before adding Ambient Tutor or enabling semantic search.
+For Ambient, reuse the existing add-on or guide me through Get Add-ons → 1115347001 and restart Anki.
 Check the installed version and local deck access without paid requests or showing card text.
 ```
 
@@ -98,8 +106,8 @@ The first launch builds a local search index. After ordinary reviews, Desktop re
 You can add these features individually. Check the [download page](https://ajy25.github.io/anki-agent/#download) for the published version.
 
 - **[Semantic search](docs/MAC_SETUP.md#semantic-search)** finds related notes even when the wording differs. **Set up semantic search** shows a local estimate. **Build index** sends the selected deck’s note fronts and backs to OpenRouter. Vectors stay on your Mac. By default, refreshing after a sync embeds only new or changed text.
-- **[Live review](docs/LIVE.md)** lets you see the current card, flip, grade, flag and undo while Anki is open. The shared add-on is optional. Enable **Tools → Anki Agent Live** once per Anki profile. Uncheck it to turn Live off. MCP users can add `--live` to a local server connection.
-- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** reveals each explanation when you flip the matching card. Choose **Tutor → Ambient** to install or update the bundled add-on to version 1.8.0. Confirm in Anki, restart Anki and click **Start Ambient** when you’re ready.
+- **[Live review](docs/LIVE.md)** lets you see the current card, flip, grade, flag and undo while Anki is open. Use the [shared add-on](#optional-anki-add-on-for-live-and-ambient-tutor). Enable **Tools → Anki Agent Live** once per Anki profile. Uncheck it to turn Live off. MCP users can add `--live` to a local server connection.
+- **[Ambient Tutor](docs/MAC_SETUP.md#review-with-ambient-tutor)** reveals each explanation when you flip the matching card. With the [shared add-on](#optional-anki-add-on-for-live-and-ambient-tutor) connected, choose **Tutor → Ambient → Start Ambient** when you’re ready.
 
 **Prepare one card ahead** is on by default in Ambient. As soon as a question appears, Tutor prepares that card and the likely next one in parallel. Clear the checkbox before starting to avoid requests for predicted cards, which can cost credits even if skipped.
 

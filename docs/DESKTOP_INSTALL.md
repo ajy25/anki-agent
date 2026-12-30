@@ -11,6 +11,7 @@ Install Anki Agent Desktop on my Mac using https://github.com/ajy25/anki-agent/b
 Ask where to install it, then run install_desktop.py with --destination for that folder.
 Verify the download and preserve my settings, cards and MCP configuration.
 Let me enter my OpenRouter key in Setup. Ask before adding Ambient Tutor or enabling semantic search.
+For Ambient, reuse the existing add-on or guide me through Get Add-ons → 1115347001 and restart Anki.
 Check the installed version and local deck access without paid requests or showing card text.
 ```
 
@@ -92,7 +93,7 @@ Open the installed copy when the user is ready. For trusted previews blocked by 
 | --- | --- |
 | Search and Tutor | Skip both extras. Regular use needs no add-on. |
 | [Semantic search](MAC_SETUP.md#semantic-search) | **Set up semantic search** opens a local estimate. Show the scope, price, time and **Update automatically** setting. **Build index** sends note fronts and backs to OpenRouter for paid embedding. Only build with the user's approval. Otherwise choose **Skip for now**. |
-| [Ambient Tutor](MAC_SETUP.md#review-with-ambient-tutor) | Choose **Set up Ambient Tutor next** or **Tutor → Ambient → Install in Anki…**. For an old add-on, choose **Update add-on…** to install version 1.2. Let the user confirm and restart Anki. Verify **Connected to Anki**. Explain that **Prepare one card ahead** defaults on and predictions may cost credits even if skipped. Preserve the user's preference and leave **Start Ambient** to them. |
+| [Ambient Tutor](MAC_SETUP.md#review-with-ambient-tutor) | Reuse the existing add-on. For a new install, choose **Tools → Add-ons → Get Add-ons** in Anki and paste [**1115347001**](https://ankiweb.net/shared/info/1115347001). The bundled **Tutor → Ambient → Install in Anki…** is an alternative. Use one method. Let the user confirm and restart Anki. Verify **Connected to Anki**. Explain that **Prepare one card ahead** defaults on and predictions may cost credits even if skipped. Preserve the user's preference and leave **Start Ambient** to them. |
 
 ## 5. Verify and report
 

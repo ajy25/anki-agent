@@ -104,15 +104,15 @@ The panel shows the last successful build, disk usage and cumulative estimated e
 
 Anki Agent opens on the right half of your screen, leaving the left half free for Anki. You can resize it down to 360 pixels wide. In a narrow window, click a citation or **Sources** to see the cards behind an explanation.
 
-Ambient is off by default. You can set it up at any time. The installer is included in the app. You don’t need a separate download, a code from AnkiWeb or Terminal.
+Ambient is off by default. It shares one add-on with Live. You can leave **Tools → Anki Agent Live** unchecked for Ambient.
 
-1. Choose **Tutor → Ambient** if the setup window isn’t already open. Click **Install in Anki…** and confirm the installation in Anki. You can choose **Not now** to return to Tutor. If the app already says **Connected to Anki**, skip to step 3.
-2. Keep Anki Agent open. Quit **Anki** with **Command-Q**, then click **Open Anki** and select your profile. Anki Agent checks the connection automatically.
+1. In Anki, check **Tools → Add-ons**. If Anki Agent is listed, make sure it’s enabled and skip installing another copy. Otherwise, in Anki 25.09.4 or later choose **Get Add-ons**, paste [**1115347001**](https://ankiweb.net/shared/info/1115347001) and confirm. Alternatively, use **Tutor → Ambient → Install in Anki…** in Anki Agent Desktop to install the bundled copy.
+2. After installation, quit Anki completely with **Command-Q** and reopen the same profile. In Anki Agent Desktop, open **Tutor → Ambient**. If you already see **Connected to Anki**, continue below.
 3. When you see **Connected to Anki**, check your deck, model and **Prepare one card ahead** setting. Click **Start Ambient**. A subdeck selected in Search also limits which cards get explanations.
 4. Press **Space** or click **Show Answer** in Anki to see the explanation and citations. If the reply is still loading, you’ll see it as it arrives. You can ask follow-ups until you advance.
 5. Click **Stop Ambient** to return to your usual chat and draft. Switching to Search or hiding the window with the app shortcut also ends the session.
 
-**Upgrading the add-on.** Version 1.2 supports lookahead. Update to 1.8.0 to also use [Live](LIVE.md). If Desktop shows **Add-on update available**, choose **Update add-on…**, confirm in Anki and restart Anki. Older add-ons still support basic Ambient review.
+**Upgrading the add-on.** For AnkiWeb installs, use **Tools → Add-ons → Check for Updates** in Anki. For bundled installs, use **Tutor → Ambient → Update add-on…** in Desktop. Confirm the update and restart Anki. Version 1.8.0 adds [Live](LIVE.md).
 
 **Prepare one card ahead** is on by default. When Anki shows a question, Tutor starts preparing that card and the likely next card in parallel. Flipping reveals only the current explanation. On the next question, Tutor reuses the matching reply or its in-progress request and starts preparing one more card. If Anki changes the order, Tutor discards the prediction. To wait until each question appears, clear the checkbox before starting Ambient. Desktop remembers your choice.
 
@@ -122,7 +122,7 @@ Ambient is off by default. You can set it up at any time. The installer is inclu
 
 For each new explanation, Tutor sends indexed card text through OpenRouter to your selected provider. A skipped card or discarded prediction can still use credits. Ambient conversations stay out of saved chat history. Ambient only reports review events locally. The shared add-on also supports grading and edits when you separately enable [Live](LIVE.md).
 
-If Anki doesn’t show the installation prompt, expand **Having trouble connecting?** and click **Show add-on in Finder**. In Anki, choose **Tools → Add-ons → Install from file** and select **AnkiAgentAmbient.ankiaddon**. If **Anki Agent Ambient Tutor** is already listed, make sure it’s enabled and restart Anki.
+For a bundled install only, if Anki doesn’t show the installation prompt, expand **Having trouble connecting?** and click **Show add-on in Finder**. In Anki, choose **Tools → Add-ons → Install from file** and select **AnkiAgentAmbient.ankiaddon**. If **Anki Agent Ambient Tutor** is already listed, make sure it’s enabled and restart Anki.
 
 After adding or editing notes, use **Search → Refresh deck** to update the text. In a narrow window, expand **Decks & filters** first. Tutor skips cards with no indexed text.
 
@@ -204,7 +204,7 @@ After a successful [Terminal upgrade](DESKTOP_INSTALL.md#2-install-from-terminal
 
 ## Review with Live
 
-Install or update the add-on from **Tutor → Ambient**. Restart Anki and check **Tools → Anki Agent Live** once. Anki remembers the choice for this profile until you uncheck it. Open **Tutor → Live** for the current question, grading, flags, Browser and undo. You can leave Ambient off. See [Live setup and safety](LIVE.md).
+Follow the [shared add-on steps](#review-with-ambient-tutor), then check **Tools → Anki Agent Live** once. Anki remembers the choice for this profile until you uncheck it. Open **Tutor → Live** for the current question, grading, flags, Browser and undo. You can leave Ambient off. See [Live setup and safety](LIVE.md).
 
 ## Where your data goes
 

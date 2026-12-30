@@ -1,0 +1,23 @@
+<b>Ask about the card on screen without copying it into chat.</b> After you flip, ask “Why is this one right? Find the card in my deck that I’m mixing it up with.”
+
+This free, open-source add-on connects desktop Anki to <b>Anki Agent MCP</b> (macOS or Linux) or <b>Anki Agent Desktop</b> (Apple silicon Mac). Install one companion separately. You can use either feature on its own. No AnkiConnect required.
+
+<b>Live MCP · macOS and Linux</b>
+Use a local MCP client such as Claude Code, Codex or ChatGPT Work. Ask for a hint while the question is showing, then flip and ask for a comparison. The current-card tool returns the answer only after the flip. You can also select cards in Browse and ask what they have in common.
+
+<b>Ambient Tutor · Apple silicon Mac</b>
+Study as usual in Anki. The Mac app prepares an explanation while you think and reveals it when you flip. Open a numbered citation to check the source card in your deck.
+<a href="https://ajy25.github.io/anki-agent/#ambient-demo">Watch the 40-second review demo</a> · <a href="https://ajy25.github.io/anki-agent/#demo">See the MCP study workflow</a> (scripted examples)
+
+<b>Install once, then choose a companion</b>
+Already see Tools → Anki Agent Live? Keep your existing copy. Otherwise, install this add-on, quit Anki completely and reopen your profile. Skip any second add-on install offered by the companion.
+
+• <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md">Live setup</a> — Configure Anki Agent MCP with --live. Add --read-only for a first session without edits. Check Tools → Anki Agent Live in the intended profile and restart your assistant with Anki open. Ask “Check get_reviewer_state without reading any cards. Am I connected?”
+• <a href="https://ajy25.github.io/anki-agent/#download">Mac preview</a> — Keep Anki open, set up your deck and OpenRouter key in Anki Agent, then choose Tutor → Ambient → Start Ambient. Live can stay off.
+
+<b>Privacy, permissions and cost</b>
+The add-on uses local sockets. It makes no cloud requests itself. Review metadata is available locally while the add-on runs. Enable Live only on a trusted computer. It lets local clients request card text and, with write access, grade or edit cards. Review previews and keep approval prompts on. Uncheck Tools → Anki Agent Live to disconnect Live for that profile.
+
+MCP needs no separate model key. Your assistant can receive the material it requests and its fees may apply. Ambient sends card text and related notes through OpenRouter to your model provider. Preparing the next card can use credits even if you skip it. You can turn off “Prepare one card ahead.” Check AI answers against your sources.
+
+<a href="https://github.com/ajy25/anki-agent">Source and setup</a> · <a href="https://github.com/ajy25/anki-agent/issues">Report a problem</a> · MIT license

@@ -6,11 +6,9 @@ With Anki closed, search, previews, approved edits, backups and undo use the usu
 
 ## Enable Live for a profile
 
-For a new MCP install, add `--live` to the [command for your client](MCP.md#quick-start). For example, to set up Codex with standard search and Live, run `python3 install_mcp.py --codex --live --index skip` from the repository. The installer prints the full path to `AnkiAgentAmbient.ankiaddon`. This one file includes Live. You can leave Ambient Tutor off.
+For a new MCP install, add `--live` to the [command for your client](MCP.md#quick-start). For example, to set up Codex with standard search and Live, run `python3 install_mcp.py --codex --live --index skip` from the repository. The installer also prepares a fallback file. If MCP is already configured, [add Live to that connection](#existing-mcp-connection). Desktop users can skip MCP setup.
 
-Already using MCP? [Update the existing connection](#existing-mcp-connection) first. Using only Anki Agent Desktop? In **Tutor → Ambient**, choose **Install in Anki…** or **Update add-on…**, confirm in Anki and continue at step 2.
-
-1. **Install the add-on.** Open Anki. If **Tools → Anki Agent Live** already appears, skip to step 3. Otherwise choose **Tools → Add-ons → Install from file**, select the file your assistant or installer provided and confirm. On Mac, press **Shift + Command + G** in the file picker and paste the full path.
+1. **Install once.** If **Tools → Anki Agent Live** already appears, skip to step 3. If Anki Agent is listed under **Tools → Add-ons**, enable or update that copy. For a new install in Anki 25.09.4 or later, choose **Tools → Add-ons → Get Add-ons**, paste [**1115347001**](https://ankiweb.net/shared/info/1115347001) and confirm. Live and Ambient share this add-on.
 2. **Restart Anki.** Quit it completely, reopen it and select the profile used during setup.
 3. **Check Live.** Make sure **Tools → Anki Agent Live** has a checkmark in that profile. Click it only if unchecked. Anki remembers the choice on this computer. Uncheck it to turn Live off. Desktop users can now open **Tutor → Live**.
 4. **Restart your MCP client with Anki still open.** For ChatGPT Work, fully quit ChatGPT (**Command + Q** on Mac), reopen it and start a new chat. For Codex or Claude Code, start a fresh session. For Antigravity, reload MCP Servers.
@@ -19,7 +17,13 @@ Already using MCP? [Update the existing connection](#existing-mcp-connection) fi
 
 Keep the current local `run_mcp.py` entry and all its settings. Use a checkout with Live support (1.8.0 or later). Add `--live` once as a separate argument in that entry. You can keep `--read-only`. No new registration or index build is needed.
 
-If the Live menu is missing, have the assistant run `python3 -m ankiagent.addon_package` from the checkout and give you the full path to the resulting `AnkiAgentAmbient.ankiaddon`. If the file exists, pass a fresh output path ending in `.ankiaddon` as the last argument. [Continue with the Anki steps](#enable-live-for-a-profile).
+If you need the add-on, use [AnkiWeb code 1115347001](https://ankiweb.net/shared/info/1115347001) as described [above](#enable-live-for-a-profile).
+
+### File installs and updates
+
+Use one installation method per computer. Update AnkiWeb copies with **Tools → Add-ons → Check for Updates**. For a bundled Desktop copy, choose **Tutor → Ambient → Update add-on…**. Restart Anki after updating.
+
+For a file install, choose **Tools → Add-ons → Install from file** and select the `AnkiAgentAmbient.ankiaddon` path from setup. On a Mac, press **Shift + Command + G** in the file picker to paste the full path. If you need a fresh file, run `python3 -m ankiagent.addon_package` from the checkout to create `AnkiAgentAmbient.ankiaddon`. If the file exists, pass a fresh output path ending in `.ankiaddon` as the last argument. [Continue with the Anki steps](#enable-live-for-a-profile).
 
 ### Verify the connection
 
@@ -59,9 +63,9 @@ Pause reviews and sync activity. In the Browser, capture a selection if needed, 
 
 Review the exact preview and approve its ID and counts. Anki Agent validates the collection again, creates a private collection backup without media, applies the batch through Anki and verifies the result. A changed collection requires a fresh selection and preview. Check changes before syncing. Existing undo limits still apply, including [limits for new material](MCP_WORKFLOWS.md).
 
-To renumber a set of decks together, ask your assistant to [preview all renames in one batch](MCP_WORKFLOWS.md#rename-multiple-decks). Review the old and new names and approve once. If an older add-on reports “Rename one subtree at a time,” install the updated add-on from the same checkout, restart Anki and your MCP client, and request a fresh preview.
+To renumber a set of decks together, ask your assistant to [preview all renames in one batch](MCP_WORKFLOWS.md#rename-multiple-decks). Review the old and new names and approve once. If an older add-on reports “Rename one subtree at a time,” [update the existing add-on](#file-installs-and-updates), restart Anki and your MCP client, and request a fresh preview.
 
-You can move cards between decks with different study presets while Anki stays open. Cards keep their current due dates, intervals and review history. If the FSRS settings match, the cards also keep their stored stability and difficulty. When the settings differ, Anki clears the stored estimates and rebuilds them from review history at the next review. The destination deck controls future scheduling. To update an existing Live installation, install the new add-on from this checkout and restart Anki once.
+You can move cards between decks with different study presets while Anki stays open. Cards keep their current due dates, intervals and review history. If the FSRS settings match, the cards also keep their stored stability and difficulty. When the settings differ, Anki clears the stored estimates and rebuilds them from review history at the next review. The destination deck controls future scheduling.
 
 If the connection is interrupted after submission, check Anki and **Recent changes**, `change_history` or `deck_change_history` before any retry. Anki Agent does not replay an interrupted command through the offline worker. For the usual offline workflow, finish syncing, quit Anki and preview again.
 

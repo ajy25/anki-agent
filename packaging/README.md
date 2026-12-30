@@ -2,6 +2,8 @@
 
 This page is for maintainers. For installation, see [Mac setup](../docs/MAC_SETUP.md) or [Desktop installation for assistants](../docs/DESKTOP_INSTALL.md).
 
+For the shared Live and Ambient add-on, use the [AnkiWeb build and submission checklist](ankiweb/README.md).
+
 ## Release preparation
 
 The source version is **1.8.0**. The [download page](https://ajy25.github.io/anki-agent/#download) shows the latest published installer. A draft leaves that link unchanged.

@@ -2,7 +2,14 @@
 from pathlib import Path
 from types import SimpleNamespace as NS
 import json
+import os
 import sys
+
+# The parent expects a single JSON line. Native Anki can print slow-operation
+# diagnostics on stdout even while the disposable collection is being created.
+ready = os.fdopen(os.dup(1), "w")
+os.dup2(2, 1)
+
 from PyQt6.QtCore import QCoreApplication, QTimer
 from PyQt6.QtNetwork import QLocalServer
 from anki.collection import Collection
@@ -148,12 +155,13 @@ if sys.argv[2:]:
 sys.modules["aqt"] = NS(mw=mw, gui_hooks=hooks, dialogs=dialogs)
 sys.modules["aqt.qt"] = NS(QLocalServer=QLocalServer, QTimer=QTimer)
 sys.modules["aqt.operations"] = NS(QueryOp=Operation, CollectionOp=Operation)
-import ankiagent_ambient as addon
+addon = __import__(next(root.glob("*/manifest.json")).parent.name)
 addon.live_addon.live.directory = lambda: root / "ipc"
 hooks.profile_did_open()
 assert addon._live.token is None
 addon._live.toggle(True)
-print(json.dumps(cards), flush=True)
+with ready:
+    print(json.dumps(cards), file=ready)
 timer = QTimer()
 timer.timeout.connect(lambda: app.quit() if (root / "stop").exists() else None)
 timer.start(30)

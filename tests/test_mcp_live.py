@@ -59,7 +59,7 @@ class LiveSetup(unittest.TestCase):
                     with ZipFile(packages[0]) as bundle:
                         self.assertIsNone(bundle.testzip())
                         self.assertIn("live_addon.py", bundle.namelist())
-                    for step in (str(packages[0]), "Install from file", "restart Anki",
+                    for step in (str(packages[0]), "Install from file", "Get Add-ons", "1115347001", "restart Anki",
                                  "Tools → Anki Agent Live", "reopen ChatGPT", "collection_status"):
                         self.assertIn(step, log.getvalue())
 
@@ -111,8 +111,9 @@ class Integration(unittest.TestCase):
         self.path = self.root/"collection.anki2"
         if self._testMethodName == "test_live_fsrs_moves":
             (self.root / "fsrs").touch()
-        with ZipFile(BytesIO(addon_package())) as bundle:
-            bundle.extractall(self.root/"ankiagent_ambient")
+        web = self._testMethodName == "test_live_reviewer"
+        with ZipFile(BytesIO(addon_package(ankiweb=web))) as bundle:
+            bundle.extractall(self.root / ("1115347001" if web else "ankiagent_ambient"))
         self.enterContext(patch.object(live, "directory", return_value=self.root/"ipc"))
         self.enterContext(patch.dict(os.environ, {"ANKIAGENT_DATA_DIR": str(self.root/"prefs")}))
         pairs = []

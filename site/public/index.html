@@ -14,7 +14,7 @@
   <meta property="og:image" content="https://ajy25.github.io/anki-agent/demo-poster.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=mcp-comparison">
+  <link rel="stylesheet" href="style.css?v=ankiweb">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -72,6 +72,22 @@
       </section>
     </div>
 
+    <section id="ankiweb" aria-labelledby="addon-title">
+      <div>
+        <h2 id="addon-title">Live and Ambient Tutor share one add-on</h2>
+        <p>In Anki 25.09.4 or later, choose <strong>Tools → Add-ons → Get Add-ons</strong>, paste the code and restart Anki. Already installed from a file? Keep that copy.</p>
+        <p class="meta">Optional for <a href="#mcp">MCP on macOS or Linux</a> and <a href="#setup">Desktop on Apple silicon Macs</a>. Standard search and chat work without it.</p>
+      </div>
+      <div class="addon-code">
+        <a href="https://ankiweb.net/shared/info/1115347001">View on AnkiWeb ↗</a>
+        <code>1115347001</code>
+        <div class="copy-tools" hidden>
+          <button type="button">Copy add-on code</button>
+          <span role="status"></span>
+        </div>
+      </div>
+    </section>
+
     <section class="comparison mcp" id="compare" aria-labelledby="compare-title">
       <h2 id="compare-title">Why choose Anki Agent MCP?</h2>
       <p>Paste the IDs of questions you missed and ask <strong>“Which ones already have cards? Show me what you’d move into my review deck.”</strong> Your assistant can check exact tag matches first, then look for related notes by topic.</p>
@@ -103,7 +119,7 @@
         <p class="label">Anki Agent MCP</p>
         <h2 id="mcp-title">Install with an assistant</h2>
         <p>The local Model Context Protocol (MCP) server connects your assistant to Anki. Sync your profile, quit Anki and paste the setup prompt into ChatGPT Work, Claude Code, Antigravity or another assistant with local terminal and MCP access.</p>
-        <p>Choose <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md#enable-live-for-a-profile">Live</a> on macOS or Linux to ask <strong>“What card am I on?”</strong> during review. Your assistant will guide you through the add-on setup. Standard MCP works with Anki closed.</p>
+        <p>Choose <a href="https://github.com/ajy25/anki-agent/blob/main/docs/LIVE.md#enable-live-for-a-profile">Live</a> on macOS or Linux to ask <strong>“What card am I on?”</strong> during review. Your assistant will guide you through the <a href="#ankiweb">AnkiWeb add-on setup</a>. Standard MCP works with Anki closed.</p>
         <p>Optional <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#optional-vector-search">MCP vector search</a> finds related concepts even when the wording differs. During setup, choose a local model download, OpenRouter or skip.</p>
         <p class="links"><a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP.md#quick-start">Manual setup</a> · <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MCP_WORKFLOWS.md#upgrade-without-replacing-your-settings">Upgrade MCP</a></p>
       </div>
@@ -111,7 +127,7 @@
         <blockquote id="install-prompt">Install Anki Agent MCP from https://github.com/ajy25/anki-agent
 Follow docs/MCP.md#setup-instructions-for-an-assistant. Reuse or clone the full repo. Never download individual Python files.
 Run install_mcp.py for this client with guarded writes enabled unless I already chose read-only. Ask if the profile or deck is unclear.
-Offer Live so I can ask what card I'm on. If I opt in, prepare the add-on, give me its exact path and walk me through the Anki menus and client restart.
+Offer Live so I can ask what card I'm on. If I opt in, use --live and walk me through Get Add-ons → 1115347001 and the client restart. Reuse an existing install. For a file install, give me the exact path instead.
 Preview optional semantic search separately. Explain the cost and let me choose a local download, OpenRouter or skip.
 Leave my cards unchanged. After reconnecting, verify collection_status and, for Live, get_reviewer_state. Report scope, note count and access without showing card text.</blockquote>
         <div class="copy-tools" hidden>
@@ -135,7 +151,7 @@ Leave my cards unchanged. After reconnecting, verify collection_status and, for 
         <ul>
           <li><strong>Tutor</strong> searches the deck on every turn. Choose reasoning effort beside the model picker. Free Router uses automatic effort.</li>
           <li><strong>Semantic search</strong> finds related concepts. Check the estimated cost before clicking <strong>Build index</strong>.</li>
-          <li><strong>Ambient Tutor</strong> reveals an explanation when you flip. In <strong>Tutor → Ambient</strong>, install or update the bundled add-on. <strong>Prepare one card ahead</strong> starts when the question appears. It defaults on and can use credits for skipped predictions. <strong>Again</strong> can reuse the explanation and citations until Good, Easy, the next study day or quitting Desktop.</li>
+          <li><strong>Ambient Tutor</strong> reveals an explanation when you flip. With the <a href="#ankiweb">Anki add-on</a> connected, open <strong>Tutor → Ambient</strong>. <strong>Prepare one card ahead</strong> starts when the question appears. It defaults on and can use credits for skipped predictions. <strong>Again</strong> can reuse the explanation and citations until Good, Easy, the next study day or quitting Desktop.</li>
         </ul>
         <p><strong>Live review</strong> requires Desktop 1.8.0 or later. Enable <strong>Tools → Anki Agent Live</strong> in Anki, then open <strong>Tutor → Live</strong> to flip, grade or flag the current card. Live and Ambient share one add-on.</p>
         <p>Ambient aims for about 150 words. Cards naming several drugs can go longer so each gets its own indications, mechanism, adverse effects and precautions. <strong>Tell them apart</strong> compares similar concepts with a distinguishing clue and citation for each. The last line shows the reviewed card’s yield tag. <a href="https://github.com/ajy25/anki-agent/blob/main/docs/MAC_SETUP.md#customize-tutor-and-track-usage">Customize Tutor</a>.</p>
@@ -147,6 +163,7 @@ Leave my cards unchanged. After reconnecting, verify collection_status and, for 
 Ask where to install it, then run install_desktop.py with --destination for that folder.
 Verify the download and preserve my settings, cards and MCP configuration.
 Let me enter my OpenRouter key in Setup. Ask before adding Ambient Tutor or enabling semantic search.
+For Ambient, reuse the existing add-on or guide me through Get Add-ons → 1115347001 and restart Anki.
 Check the installed version and local deck access without paid requests or showing card text.</blockquote>
             <div class="copy-tools" hidden>
               <button type="button">Copy Desktop prompt</button>
@@ -234,17 +251,18 @@ Check the installed version and local deck access without paid requests or showi
     <a href="https://github.com/ajy25/anki-agent/blob/main/LICENSE">MIT license</a>
   </footer>
   <script>
-    for (const prompt of document.querySelectorAll('.prompt')) {
+    for (const panel of document.querySelectorAll('.prompt, .addon-code')) {
       if (!navigator.clipboard?.writeText) continue
-      const tools = prompt.querySelector('.copy-tools')
+      const tools = panel.querySelector('.copy-tools')
+      const source = panel.querySelector('blockquote, code')
       tools.hidden = false
       tools.querySelector('button').addEventListener('click', async () => {
         const status = tools.querySelector('[role="status"]')
         try {
-          await navigator.clipboard.writeText(prompt.querySelector('blockquote').textContent)
-          status.textContent = 'Copied. Paste it into your chat.'
+          await navigator.clipboard.writeText(source.textContent)
+          status.textContent = source.matches('code') ? 'Code copied.' : 'Copied. Paste it into your chat.'
         } catch {
-          status.textContent = 'Select and copy the message above.'
+          status.textContent = 'Select and copy the text above.'
         }
       })
     }

@@ -49,6 +49,16 @@ class AmbientTests(unittest.TestCase):
         self.assertEqual(ambient.setup_status(), "installed")
         (addon / "meta.json").write_text('{"disabled": true}')
         self.assertEqual(ambient.setup_status(), "disabled")
+        shared = addon.parent / "123456789"
+        shared.mkdir()
+        (shared / "__init__.py").touch()
+        (shared / "manifest.json").write_text('{"package": "unrelated"}')
+        self.assertEqual(ambient.setup_status(), "disabled")
+        with ZipFile(BytesIO(ambient.addon_package(ankiweb=True))) as bundle:
+            bundle.extractall(shared)
+        self.assertEqual(ambient.setup_status(), "installed")
+        (shared / "meta.json").write_text('{"disabled": true}')
+        self.assertEqual(ambient.setup_status(), "disabled")
         self.db.execute("DELETE FROM card_states")
         self.assertEqual(ambient.setup_status(), "no_cards")
         with patch.object(ingest, "DECK_PATH", root / "notes.tsv"):
@@ -197,7 +207,7 @@ class AmbientTests(unittest.TestCase):
     def test_addon_starts_mid_review_and_marks_repeat_presentations(self):
         response = self.client.get("/api/ambient/addon")
         with ZipFile(BytesIO(response.data)) as bundle:
-            self.assertEqual(set(bundle.namelist()), {"__init__.py", "manifest.json", "live.py", "live_addon.py",
+            self.assertEqual(set(bundle.namelist()), {"__init__.py", "manifest.json", "LICENSE", "live.py", "live_addon.py",
                                                       "native_workspace.py", "native_material.py", "native_moves.py"})
             self.assertEqual(json.loads(bundle.read("manifest.json"))["package"], "ankiagent_ambient")
             self.assertEqual(json.loads(bundle.read("manifest.json"))["human_version"], "1.8.0")

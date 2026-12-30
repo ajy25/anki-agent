@@ -127,6 +127,22 @@ class SiteBuildTests(unittest.TestCase):
         for url in re.findall(r"\]\((https://[^)]+)\)", section):
             self.assertIn(f'href="{url}"', comparison)
 
+    def test_ankiweb_install_code_matches_public_listing(self):
+        code = "1115347001"
+        url = f"https://ankiweb.net/shared/info/{code}"
+        with tempfile.TemporaryDirectory() as tmp:
+            site.build(Path(tmp), [release("1.8.0")])
+            for name in ("index.html", "anki-mcp-server.html", "anki-ai-tutor.html"):
+                page = (Path(tmp) / name).read_text()
+                self.assertIn(f'href="{url}"', page, name)
+                self.assertIn(f"<code>{code}</code>", page, name)
+                self.assertIn("Get Add-ons", page, name)
+        for name in ("README.md", "AGENTS.md", "docs/LIVE.md", "docs/MCP.md",
+                     "docs/MAC_SETUP.md", "docs/DESKTOP_INSTALL.md"):
+            guide = (site.ROOT / name).read_text()
+            self.assertIn(url, guide, name)
+            self.assertIn("Get Add-ons", guide, name)
+
     def test_agent_setup_prompt_matches_readme(self):
         readme = (site.ROOT / "README.md").read_text()
         page = (site.ROOT / "site/public/index.html").read_text()

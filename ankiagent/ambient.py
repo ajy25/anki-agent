@@ -7,7 +7,7 @@ import re
 import select
 import socket
 import sys
-from .addon_package import ADDON_NAME, ADDON_ID, addon_package
+from .addon_package import ADDON_NAME, ADDON_ID, ANKIWEB_PACKAGE, addon_package
 
 from . import ingest, search
 from .collection_source import inside
@@ -121,19 +121,24 @@ def _supported():
     return sys.platform in ("darwin", "linux") and ingest.DECK_PATH.name == "collection.anki2"
 
 
+def _addon_folders(root):
+    yield root / ADDON_ID
+    # AnkiWeb uses a numeric folder but keeps the bundled manifest.
+    for path in root.glob("[0-9]*/manifest.json"):
+        try:
+            manifest = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(manifest, dict) and manifest.get("package") == ANKIWEB_PACKAGE:
+            yield path.parent
+
+
 def setup_status() -> str:
     """Check the add-on without opening a Tutor session or looking up a card."""
     if not _supported():
         return "unsupported"
     if not search.get_conn().execute("SELECT 1 FROM card_states LIMIT 1").fetchone():
         return "no_cards"
-    addon = ingest.DECK_PATH.parent.parent / "addons21" / ADDON_ID
-    try:
-        meta = json.loads((addon / "meta.json").read_text())
-        if isinstance(meta, dict) and meta.get("disabled"):
-            return "disabled"
-    except (OSError, ValueError):
-        pass  # A custom installation may only be detectable by its live connection.
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(1)
@@ -146,7 +151,21 @@ def setup_status() -> str:
                 return {4: "connected", 3: "ambient_only"}.get(event.get("protocol"), "legacy")
     except (OSError, ValueError):
         pass
-    return "installed" if (addon / "__init__.py").is_file() else "missing"
+    # A working connection takes precedence over an old, disabled file install.
+    root = ingest.DECK_PATH.parent.parent / "addons21"
+    status = "missing"
+    for addon in _addon_folders(root):
+        if not (addon / "__init__.py").is_file():
+            continue
+        try:
+            meta = json.loads((addon / "meta.json").read_text())
+            if isinstance(meta, dict) and meta.get("disabled"):
+                status = "disabled"
+                continue
+        except (OSError, ValueError):
+            pass
+        return "installed"
+    return status
 
 
 def review_stream(deck: str, ready=None, *, lookahead=True):

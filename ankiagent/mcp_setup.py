@@ -268,9 +268,13 @@ def prepare_live_addon():
 def live_instructions(path):
     print(
         "\nFinish Anki Agent Live setup\n"
-        "1. Open Anki. If Tools → Anki Agent Live is missing, choose Tools → Add-ons → "
-        "Install from file, select the file below, confirm and restart Anki.\n"
+        "1. Open Anki. If Tools → Anki Agent Live is present, skip to step 2.\n"
+        "   For a new install, use Tools → Add-ons → Get Add-ons and paste 1115347001.\n"
+        "   https://ankiweb.net/shared/info/1115347001\n"
+        "   If you already have the add-on, enable or update that copy.\n"
+        "   For a file install instead, use Tools → Add-ons → Install from file and select\n"
         f"   {path}\n"
+        "   Use one method only. Confirm and restart Anki after installation.\n"
         "2. Open the selected profile. Make sure Tools → Anki Agent Live is checked. "
         "Anki remembers this for the profile on this computer.\n"
         "3. Leave Anki open. Restart your MCP client. For ChatGPT Work, fully quit and reopen ChatGPT.\n"

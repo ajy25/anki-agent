@@ -1723,7 +1723,7 @@ function renderTutor() {
           <details id="ambient-help" hidden>
             <summary>Having trouble connecting?</summary>
             <p class="muted">In Anki, open Tools → Add-ons. If Anki Agent is listed, make sure it’s enabled and restart Anki.</p>
-            <p class="muted">If it’s missing, choose Install from file and select AnkiAgentAmbient.ankiaddon.</p>
+            <p class="muted">If it’s missing, choose Get Add-ons and paste <code>1115347001</code>, or use Install from file with AnkiAgentAmbient.ankiaddon. Install one copy and restart Anki.</p>
             <button type="button" id="ambient-reveal" hidden>Show add-on in Finder</button>
           </details>
         </dialog>
