@@ -644,6 +644,8 @@ def api_tutor():
         options["review_note"] = note
     elif data.get("ambient") is True:
         options["ambient"] = True
+    if options and data.get("ambient_style") == "preceptor":
+        options["preceptor"] = True
 
     def payload(answer, sources, debug):
         search.add_badges(sources, deck)

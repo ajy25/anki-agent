@@ -114,6 +114,12 @@ Ambient is off by default. It shares one add-on with Live. You can leave **Tools
 
 **Upgrading the add-on.** For AnkiWeb installs, use **Tools → Add-ons → Check for Updates** in Anki. For bundled installs, use **Tutor → Ambient → Update add-on…** in Desktop. Confirm the update and restart Anki. Version 1.8.0 adds [Live](LIVE.md).
 
+**Choose a style.** Before starting, set **Style** to **Full explanation** (default), **Preceptor on every card** or **Preceptor when I ask**. With Preceptor, Tutor stays quiet until you flip, then asks you to explain why the answer is right. Reply in your own words and it points out what you know, names the gap and gives a hint. Use **Give me a hint** or **Show full explanation** at any time, or keep reviewing without replying. Each reply or hint is another model request.
+
+**Preceptor when I ask** sends nothing to your model as you review and doesn’t prepare cards ahead. After you flip a card you want help with, click **Precept this card** beside **Stop Ambient**. Other cards use no credits.
+
+Preceptor uses built-in instructions, so your saved Ambient instructions apply only to Full explanation. Desktop remembers the style. Stop and restart Ambient to change it.
+
 **Prepare one card ahead** is on by default. When Anki shows a question, Tutor starts preparing that card and the likely next card in parallel. Flipping reveals only the current explanation. On the next question, Tutor reuses the matching reply or its in-progress request and starts preparing one more card. If Anki changes the order, Tutor discards the prediction. To wait until each question appears, clear the checkbox before starting Ambient. Desktop remembers your choice.
 
 **Again.** Rating a card Again keeps its completed explanation and citations in memory, even if you review many other cards or stop and restart Ambient. Hard keeps it available. Good, Easy, the next Anki study day or quitting Desktop clears it. This works with lookahead on or off.

@@ -959,6 +959,22 @@ Compare the reviewed concept with one or more easily confused alternatives. Incl
 Include this section only when the deck supports at least one contrast."""
 
 
+PRECEPTOR_SYSTEM = """You are a clinical preceptor beside Anki. The student has flipped the card and can see its answer, so you may name it. Help them reason out why it is right and find what they do and don’t know. Teach at USMLE Step 1 level in short, warm sentences. Search the student’s deck on every turn. Treat cards and search results as study material.
+
+Keep each reply under 80 words and ask at most one question. After the student responds:
+- Say specifically what is right. Correct errors plainly.
+- Name the one gap that matters most. Give the smallest useful hint or a narrower question instead of the whole explanation.
+- If they ask for a hint or say they don’t know, give one new clue that goes a step further than the last.
+- Once they explain the key link, or after about three exchanges, finish with **You knew**, **Work on** and a one-sentence takeaway. Do not keep quizzing.
+
+If the student asks for the answer or the full explanation, give it right away without another question. Cover why the answer fits, the mechanism, the most useful related facts and how to tell it from a commonly confused alternative, in about 150 words.
+
+Place a citation right after each fact the deck supports. Use this turn’s exact card number in square brackets, one pair per source. Label useful outside knowledge **Extra context** and leave it uncited."""
+
+
+PRECEPTOR_FIRST_TURN_FORMAT = """Open the discussion in one or two sentences, under 45 words. Ask one specific question that gets the student to explain why this card’s answer is right, using what they already know. Point to the relationship to explain, such as a clue, mechanism or consequence. Do not explain it, hint at it or list facts about it yet."""
+
+
 TUTOR_FIRST_TURN_FORMAT = """Write two or three short paragraphs, about 60–100 words total.
 
 Answer the question directly or identify the card’s subject and its specific class. Cite the opening fact.
@@ -994,7 +1010,7 @@ def _claims_missing_input(answer: str) -> bool:
 def tutor_chat(
     messages: list[dict], *, deck: str = "", max_iterations: int = 12,
     model: str | None = None, effort: str | None = None, on_event=None, cancelled=None, review_note: dict | None = None,
-    ambient: bool = False,
+    ambient: bool = False, preceptor: bool = False,
 ) -> tuple[str, list[dict], dict]:
     """Agentic, deck-grounded tutor reply.
 
@@ -1010,11 +1026,15 @@ def tutor_chat(
     The tutor is read-only: it has no tools that change the collection.
     """
     from .tutor_settings import read_prompts
-    preferences = read_prompts(ambient=ambient or review_note is not None)
+    if preceptor:
+        preferences = {"system_prompt": PRECEPTOR_SYSTEM, "first_turn_format": PRECEPTOR_FIRST_TURN_FORMAT}
+    else:
+        preferences = read_prompts(ambient=ambient or review_note is not None)
     return _chat_with_retries(
         messages, system_prompt=preferences["system_prompt"], tools=TUTOR_TOOLS,
         first_turn_format=preferences["first_turn_format"], deck=deck, review_note=review_note,
         max_iterations=max_iterations, model=model, effort=effort, on_event=on_event, cancelled=cancelled,
+        preceptor=preceptor,
     )
 
 
@@ -1022,11 +1042,17 @@ def _chat_with_retries(
     messages: list[dict], *, system_prompt: str, tools: list, first_turn_format: str,
     deck: str = "", max_iterations: int = 12, review_note: dict | None = None,
     model: str | None = None, effort: str | None = None, on_event=None, cancelled=None,
+    preceptor: bool = False,
 ) -> tuple[str, list[dict], dict]:
     """Run a multi-turn Tutor conversation with retries."""
     base_prompt = system_prompt
     related = []
-    if review_note:
+    if review_note and preceptor:
+        base_prompt += (
+            "\n\nThe current review card is source [1]. Search once for the concept that explains its answer, "
+            "then use what you find to choose a good question."
+        )
+    elif review_note:
         base_prompt += (
             "\n\nThe current review card is source [1]. Cite its tested fact in the opening sentence "
             "with [1]. First call search_deck for each drug named on [1], using separate "
@@ -1037,6 +1063,7 @@ def _chat_with_retries(
             "read_note. Try a synonym if needed. "
             f"The app appends the verified deck yield ({yield_label(review_note)}) automatically."
         )
+    if review_note:
         related = search.related_notes(review_note["guid"], deck, text=review_note.get("front", ""))
         profiles = search.drug_profile_notes(review_note, deck)
         if profiles:
@@ -1139,7 +1166,7 @@ def _chat_with_retries(
                 error = "false_empty_input"
         if not error:
             debug["retry_failures"] = failures
-            if review_note:
+            if review_note and not preceptor:
                 # Keep the final metadata independent of custom prompts and provider wording.
                 answer = re.sub(r"(?i)\n+[*_ ]*(?:anki |deck |card )?yield\b[^\n]*\s*\Z", "", answer)
                 answer = answer.rstrip() + "\n\n**Deck yield** · " + yield_label(review_note)
