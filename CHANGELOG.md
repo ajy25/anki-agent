@@ -2,6 +2,12 @@
 
 Anki Agent MCP and Anki Agent Desktop install separately. Each version lists the products that changed. Published versions link to their GitHub release.
 
+## Unreleased
+
+### Anki Agent Desktop
+
+- Ambient Tutor has an optional **Preceptor** style. After you flip, it asks you to explain the answer, then points out gaps and gives hints. **Show full explanation** is always available. Use it on every card, or choose **Preceptor when I ask** and click **Precept this card** so other cards send nothing to your model. Full explanation remains the default. [Choose a style](docs/MAC_SETUP.md#review-with-ambient-tutor).
+
 ## [1.8.0](https://github.com/ajy25/anki-agent/releases/tag/v1.8.0) — 2026-12-30
 
 ### Anki Agent MCP

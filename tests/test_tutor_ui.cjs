@@ -996,9 +996,10 @@ test("Ambient checks stop on dismissal and a failed handoff offers Finder", asyn
   assert.equal(f.run("ambient"), null);
 });
 
-async function ambientFixture({ahead, status = "connected"} = {}) {
+async function ambientFixture({ahead, style, status = "connected"} = {}) {
   const storage = new Map([["ankiagent.clearChatOnClose", "false"]]);
   if (ahead !== undefined) storage.set("ankiagent.ambientLookahead", String(ahead));
+  if (style) storage.set("ankiagent.ambientStyle", style);
   const f = fixture({render: true, storage});
   f.run(`
     window.EventSource = class {
@@ -1269,6 +1270,106 @@ test("Ambient prefetches once, hiding the card, sources and full answer until th
   assert.equal(f.node("#tutor-input").value,"Unsaved draft");
   assert.deepEqual(f.state().tutorMessages, [{role:"user",content:"Manual chat"}]);
   assert.doesNotMatch(f.storage.get("ankiagent.chatHistory"), /Secret|Hidden fact|Because/);
+});
+
+test("Preceptor waits for the flip, then offers hints and the full explanation", async () => {
+  const f = await ambientFixture({style:"preceptor"});
+  const actions = f.node("#preceptor-actions");
+  assert.equal(f.node("#ambient-style").value, "preceptor");
+  f.review("question");
+  assert.equal(f.requests[0].payload.ambient_style, "preceptor");
+  assert.match(f.chat.innerHTML, /Preparing your question/);
+  f.requests[0].respond({answer:"Why is this right?"});
+  await new Promise(setImmediate);
+  assert.doesNotMatch(f.chat.innerHTML, /Why is this right/);
+  assert.equal(actions.hidden, true);
+  f.node("#preceptor-hint").click();
+  assert.equal(f.requests.length, 1);
+  f.review("answer");
+  assert.match(f.chat.innerHTML, /Why is this right/);
+  assert.equal(actions.hidden, false);
+  assert.equal(f.node("#tutor-input").placeholder, "Explain your thinking…");
+  f.node("#tutor-input").value = "My draft";
+  const hint = f.node("#preceptor-hint").click();
+  assert.equal(actions.hidden, true);
+  assert.equal(f.node("#tutor-input").value, "My draft");
+  assert.equal(f.requests[1].payload.ambient, true);
+  assert.equal(f.requests[1].payload.ambient_style, "preceptor");
+  assert.equal(f.requests[1].payload.messages.at(-1).content, "Give me a hint.");
+  f.requests[1].respond({answer:"Think about the enzyme."});
+  await hint;
+  const full = f.node("#preceptor-explain").click();
+  assert.match(f.requests[2].payload.messages.at(-1).content, /full explanation/);
+  f.requests[2].respond({answer:"Everything"});
+  await full;
+  f.run("stopAmbient()");
+  assert.equal(actions.hidden, true);
+  assert.notEqual(f.node("#tutor-input").placeholder, "Explain your thinking…");
+});
+
+test("Preceptor on request sends nothing until the button is clicked on a flipped card", async () => {
+  const f = await ambientFixture({style:"ondemand"});
+  const button = f.node("#precept-card");
+  assert.match(f.events.url, /lookahead=0/);
+  assert.equal(button.hidden, false);
+  for (const id of [1, 2, 3]) {
+    study(f, "question", id, {next:{cardId:String(id + 1), text:"Card " + (id + 1), reps:0}});
+    assert.equal(button.disabled, true);
+    button.click();
+    study(f, "answer", id);
+    assert.equal(button.disabled, false);
+    assert.equal(f.node("#tutor-composer").hidden, true);
+    assert.match(f.chat.innerHTML, /Nothing has been sent/);
+  }
+  assert.equal(f.requests.length, 0);
+  const failed = button.click();
+  button.click();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].payload.ambient_card_id, "3");
+  assert.equal(f.requests[0].payload.ambient_style, "preceptor");
+  assert.deepEqual(f.requests[0].payload.messages, [{role:"user", content:"Card 3"}]);
+  f.requests[0].respond({error:"Offline"}, 502);
+  await failed;
+  assert.equal(button.disabled, false);
+  const retry = button.click();
+  assert.deepEqual(f.requests[1].payload.messages, [{role:"user", content:"Card 3"}]);
+  f.requests[1].respond({answer:"Why is it right?"});
+  await retry;
+  assert.equal(button.disabled, true);
+  assert.equal(f.node("#tutor-composer").hidden, false);
+  assert.equal(f.node("#preceptor-actions").hidden, false);
+  const reply = f.send("Because of the enzyme");
+  assert.equal(f.requests[2].payload.ambient, true);
+  assert.equal(f.requests[2].payload.messages[0].content, "Card 3");
+  f.requests[2].respond({answer:"Right"});
+  await reply;
+  study(f, "question", 4);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.node("#preceptor-actions").hidden, true);
+  f.run("stopAmbient()");
+  assert.equal(button.hidden, true);
+  assert.equal(f.node("#tutor-composer").hidden, false);
+});
+
+test("Ambient keeps full explanations by default and never reuses a reply from the other style", async () => {
+  const f = await ambientFixture({ahead:false});
+  assert.equal(f.node("#ambient-style").value, "full");
+  study(f, "question", 1);
+  assert.equal(f.requests[0].payload.ambient_style, undefined);
+  f.requests[0].respond({answer:"Explained"});
+  await new Promise(setImmediate);
+  study(f, "answer", 1);
+  assert.equal(f.node("#preceptor-actions").hidden, true);
+  study(f, "graded", 1, {grade:1, reps:1});
+  f.run("stopAmbient()");
+  f.node("#ambient-style").value = "preceptor";
+  f.node("#ambient-style").listeners.change();
+  assert.equal(f.storage.get("ankiagent.ambientStyle"), "preceptor");
+  f.run("startAmbient()");
+  study(f, "question", 1, {review:"again", reps:1});
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].payload.ambient_style, "preceptor");
+  f.run("stopAmbient()");
 });
 
 test("Ambient can undo three cards with citations, no spoilers, no inference and no new charges", async () => {

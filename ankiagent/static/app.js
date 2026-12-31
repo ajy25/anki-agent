@@ -1626,6 +1626,7 @@ function renderTutor() {
         <div class="tutor-toolbar">
           <div class="tutor-controls tutor-session">
             <button type="button" id="ambient-toggle" aria-pressed="false">Ambient</button>
+            <button type="button" id="precept-card" hidden>Precept this card</button>
             <button type="button" id="live-toggle" aria-haspopup="dialog">Live</button>
             <output id="tutor-usage" aria-live="off">
               <strong id="tutor-cost"></strong>
@@ -1695,7 +1696,7 @@ function renderTutor() {
             <h2 id="ambient-title">Ambient Tutor</h2>
             <button type="button" id="ambient-close">Not now</button>
           </div>
-          <p class="ambient-intro">Tutor prepares an explanation as each card appears in Anki. Flip the card to reveal it.</p>
+          <p class="ambient-intro" id="ambient-intro"></p>
           <div class="ambient-connection" role="status" aria-live="polite" aria-atomic="true">
             <strong id="ambient-status"></strong>
             <p id="ambient-instructions"></p>
@@ -1703,13 +1704,22 @@ function renderTutor() {
           <p class="muted" id="ambient-install-status" role="status" hidden></p>
           <div id="ambient-session" hidden>
             <p id="ambient-scope"></p>
+            <div class="ambient-style-options">
+              <label for="ambient-style">Style</label>
+              <select id="ambient-style" aria-describedby="ambient-style-help">
+                <option value="full">Full explanation</option>
+                <option value="preceptor">Preceptor on every card</option>
+                <option value="ondemand">Preceptor when I ask</option>
+              </select>
+              <p class="muted" id="ambient-style-help"></p>
+            </div>
             <div id="ambient-preview-options">
               <label><input type="checkbox" id="ambient-lookahead" checked>
                 Prepare one card ahead</label>
               <p class="muted">When the question appears, Tutor also sends the likely next card to your model. It can use credits even if the order changes.</p>
               <p class="muted">With either setting, <strong>Again</strong> keeps the explanation in memory until Good, Easy, the next Anki day or you quit Desktop.</p>
             </div>
-            <p class="muted">Starting sends card text to your selected provider automatically.
+            <p class="muted"><span id="ambient-send-note"></span>
               <span id="ambient-cost-note"></span> Ambient chats stay out of saved history.
               Click Stop Ambient to end the session.</p>
           </div>
@@ -1728,6 +1738,10 @@ function renderTutor() {
           </details>
         </dialog>
         <div class="tutor-messages" id="tutor-messages"></div>
+        <div id="preceptor-actions" hidden>
+          <button type="button" id="preceptor-hint">Give me a hint</button>
+          <button type="button" id="preceptor-explain">Show full explanation</button>
+        </div>
         <form class="tutor-composer" id="tutor-composer" autocomplete="off">
           <div class="tutor-composer-box">
             <textarea id="tutor-input" rows="1"
@@ -1791,6 +1805,12 @@ function renderTutor() {
 let ambient = null;
 const AMBIENT_UNDO_LIMIT = 3;
 const LOOKAHEAD_KEY = "ankiagent.ambientLookahead";
+const AMBIENT_STYLE_KEY = "ankiagent.ambientStyle";
+const AMBIENT_STYLE_HELP = {
+  full: "See the whole explanation when you flip.",
+  preceptor: "After you flip, Tutor asks you to explain the answer, then fills the gaps with hints. Replies and hints use extra requests. Uses its own instructions instead of your saved Ambient ones.",
+  ondemand: "Nothing is sent to your model while you review. Flip a card and click Precept this card when you want help with it.",
+};
 // Keep only completed first replies in memory, outside persisted chat history.
 const againCards = new Map();
 let againDay = null;
@@ -1845,7 +1865,8 @@ function updateAmbientActions(status) {
   $("#ambient-open").hidden = !installed || !api?.open_anki;
   $("#ambient-retry").hidden = status !== "error";
   $("#ambient-session").hidden = !ready;
-  $("#ambient-preview-options").hidden = !["connected", "ambient_only"].includes(status);
+  $("#ambient-preview-options").hidden = !["connected", "ambient_only"].includes(status)
+    || $("#ambient-style").value === "ondemand";
   $("#ambient-start").hidden = $("#ambient-start").disabled = !ready;
   $("#ambient-help").hidden = !offerInstall && !installed;
   $("#ambient-reveal").hidden = !api?.reveal_ambient_addon;
@@ -1984,6 +2005,34 @@ function bindAmbient() {
   ahead.addEventListener("change", () => {
     try { localStorage.setItem(LOOKAHEAD_KEY, String(ahead.checked)); } catch { /* optional */ }
   });
+  const style = $("#ambient-style");
+  style.value = "full";
+  try {
+    const saved = localStorage.getItem(AMBIENT_STYLE_KEY);
+    if (Object.hasOwn(AMBIENT_STYLE_HELP, saved || "")) style.value = saved;
+  } catch { /* optional */ }
+  function describeStyle() {
+    const asks = style.value === "ondemand";
+    $("#ambient-style-help").textContent = AMBIENT_STYLE_HELP[style.value];
+    $("#ambient-intro").textContent = asks
+      ? "Tutor follows your cards in Anki and waits until you ask for help."
+      : `Tutor prepares ${style.value === "preceptor" ? "a question" : "an explanation"} as each card appears in Anki. Flip the card to reveal it.`;
+    $("#ambient-send-note").textContent = asks
+      ? "Card text goes to your selected provider only when you click Precept this card."
+      : "Starting sends card text to your selected provider automatically.";
+    $("#ambient-cost-note").textContent = state.model === "openrouter/free"
+      ? "Chat is free and subject to rate limits. Optional semantic searches can use credits."
+      : asks ? "Each request, reply or hint can use API credits." : "Each card can use API credits, even if you skip it.";
+  }
+  describeStyle();
+  style.addEventListener("change", () => {
+    describeStyle();
+    updateAmbientActions(dialog.dataset.status);
+    try { localStorage.setItem(AMBIENT_STYLE_KEY, style.value); } catch { /* optional */ }
+  });
+  $("#precept-card").addEventListener("click", preceptCard);
+  $("#preceptor-hint").addEventListener("click", () => askPreceptor("Give me a hint."));
+  $("#preceptor-explain").addEventListener("click", () => askPreceptor("Show me the full explanation."));
   const feedback = $("#ambient-install-status");
   let timer, generation = 0;
   const steps = {
@@ -1992,7 +2041,7 @@ function bindAmbient() {
     confirm: ["Confirm in Anki", "Select your profile if asked, then approve the add-on. Keep this window open while we check for it."],
     installed: ["Add-on installed", "If Anki is open, quit it completely with ⌘Q. Then open Anki and select your profile. We’ll check the connection automatically."],
     disabled: ["Enable the add-on", "In Anki, go to Tools → Add-ons. Enable Anki Agent, then quit and reopen Anki."],
-    connected: ["Connected to Anki", "Start Ambient, then review a card in Anki. Press Space or click Show Answer to see your explanation."],
+    connected: ["Connected to Anki", "Start Ambient, then review a card in Anki. Press Space or click Show Answer to flip it."],
     ambient_only: ["Connected to Ambient Tutor", "Start Ambient now, or update the add-on and restart Anki to use Live controls too."],
     legacy: ["Add-on update available", "Update the optional add-on and restart Anki for Live controls and question-side preparation. Enable Live separately in Anki’s Tools menu."],
     no_cards: ["No review cards found", "Sync your cards in Anki. Choose a deck with cards in Setup or use Refresh deck in Search."],
@@ -2010,9 +2059,7 @@ function bindAmbient() {
       const deck = state.deck || $("#deck-name").textContent || "All decks";
       const model = $("#desktop-model-name").textContent || state.model;
       $("#ambient-scope").textContent = [deck, model].filter(Boolean).join(" · ");
-      $("#ambient-cost-note").textContent = state.model === "openrouter/free"
-        ? "Chat is free and subject to rate limits. Optional semantic searches can use credits."
-        : "Each card can use API credits, even if you skip it.";
+      describeStyle();
     }
     updateAmbientActions(status);
   }
@@ -2081,16 +2128,19 @@ function bindAmbient() {
 
 function startAmbient() {
   if (ambient || !isChat(state.mode) || state.tutorPending) return;
-  const lookahead = $("#ambient-lookahead").checked && $("#ambient-dialog").dataset.status !== "legacy";
+  const style = $("#ambient-style").value;
+  const onDemand = style === "ondemand";
+  const lookahead = !onDemand && $("#ambient-lookahead").checked && $("#ambient-dialog").dataset.status !== "legacy";
   const stream = new EventSource("/api/ambient/events?" + new URLSearchParams({
     deck: state.deck, lookahead: lookahead ? "1" : "0",
   }));
   const input = $("#tutor-input");
   ambient = { stream, savedMessages: state.tutorMessages, draft: input.value, phase: "connecting",
     tutorUsage: null, showPrompt: false, card: null, recent: new Map(),
-    pending: new Set(), lookahead, queued: null };
+    pending: new Set(), lookahead, queued: null, preceptor: onDemand || style === "preceptor", onDemand, current: null };
   state.tutorMessages = [];
   input.value = "";
+  if (ambient.preceptor) input.placeholder = "Explain your thinking…";
   $("#ambient-toggle").textContent = "Stop Ambient";
   $("#ambient-toggle").setAttribute("aria-pressed", "true");
   $("#tutor-clear-chat").hidden = true;
@@ -2112,6 +2162,7 @@ function stopAmbient() {
   state.tutorMessages = ambient.savedMessages;
   const input = $("#tutor-input");
   input.value = ambient.draft;
+  input.placeholder = TUTOR_UI.placeholder;
   ambient = null;
   $("#ambient-toggle").textContent = "Ambient";
   $("#ambient-toggle").setAttribute("aria-pressed", "false");
@@ -2152,7 +2203,7 @@ function reviewDay(dayCutoff) {
 }
 
 function ambientCard({cardId, text, reps}) {
-  const key = JSON.stringify([cardId, text, state.deck, state.model, state.effort, againDay]);
+  const key = JSON.stringify([cardId, text, state.deck, state.model, state.effort, againDay, ambient.preceptor]);
   // Undo restores the pre-grade repetition count. A scheduled repeat advances it.
   return {cardId, key, reps, undoKey: JSON.stringify([key, reps]), day: againDay};
 }
@@ -2233,6 +2284,7 @@ function handleReviewEvent(event) {
   ambient.phase = phase;
   ambient.review = review;
   ambient.revealed = phase === "answer";
+  ambient.current = card ? {text, cardId} : null;
   if (changed) {
     ambient.showPrompt = false;
     cancelTutorRequest();
@@ -2241,10 +2293,11 @@ function handleReviewEvent(event) {
     $("#tutor-input").value = "";
   }
   if (ambient.revealed) {
-    $("#tutor-composer").hidden = false;
+    // A message needs the card before it, so wait for Precept this card.
+    $("#tutor-composer").hidden = ambient.onDemand && !state.tutorMessages.length;
     autoGrow($("#tutor-input"));
   }
-  if (changed && card && !ambient.card.messages && !state.tutorPending) requestTutor(text, cardId);
+  if (changed && card && !ambient.onDemand && !ambient.card.messages && !state.tutorPending) requestTutor(text, cardId);
   else renderTutorMessages();
   // Start both requests on the question side. Flipping only reveals the current turn.
   if (changed && phase === "question") prepareLookahead(event.next);
@@ -2261,13 +2314,16 @@ function renderAmbientWaiting(list) {
   const states = {
     connecting: ["Connecting to Anki…", ""],
     disconnected: ["Waiting for Anki", "Open Anki with the Ambient Tutor add-on enabled. If you just installed it, restart Anki."],
-    idle: ["Connected to Anki", "Start reviewing to get an explanation with each answer."],
+    idle: ["Connected to Anki", ambient.onDemand
+      ? "Start reviewing. Nothing is sent until you ask for help." : "Start reviewing to get an explanation with each answer."],
     unsupported: ["Live review unavailable", "Choose an Anki profile on Mac or Linux."],
     profile: ["Different Anki profile", "Open the profile you selected in Setup."],
     outside: ["Outside the selected deck", "Review a card in the selected deck or change your deck selection."],
     missing: ["Card missing from the index", "Use Refresh deck in Search, then start Ambient again."],
     empty: ["No card text", "Tutor needs text to explain this card. Continue reviewing in Anki."],
-    question: ["Flip the card in Anki", state.tutorPending ? "Preparing your explanation…" : "Your response is ready."],
+    question: ["Flip the card in Anki", ambient.onDemand && !state.tutorMessages.length
+      ? "You can ask for help after you flip." : state.tutorPending ? `Preparing your ${ambient.preceptor ? "question" : "explanation"}…`
+      : ambient.preceptor ? "Your question is ready." : "Your response is ready."],
   };
   const [title, detail] = states[ambient.phase] || states.disconnected;
   list.innerHTML = `<div class="tutor-empty" role="status">
@@ -2566,9 +2622,14 @@ function renderTutorMessages() {
   if (!list) return;
   renderTutorUsage();
   const prompt = $("#ambient-prompt-toggle");
-  prompt.hidden = !ambient?.revealed;
+  prompt.hidden = !ambient?.revealed || (ambient.onDemand && !state.tutorMessages.length);
   prompt.textContent = ambient?.showPrompt ? "Hide prompt" : "Show prompt";
   prompt.setAttribute("aria-expanded", String(!!ambient?.showPrompt));
+  const last = state.tutorMessages.at(-1);
+  $("#precept-card").hidden = !ambient?.onDemand;
+  $("#precept-card").disabled = !canPrecept();
+  $("#preceptor-actions").hidden = !(ambient?.preceptor && ambient.revealed && !state.tutorPending
+    && last?.role === "assistant" && !last.error);
   if (ambient && !ambient.revealed) {
     renderAmbientWaiting(list);
     return;
@@ -2582,9 +2643,9 @@ function renderTutorMessages() {
   if (!state.tutorMessages.length && !state.tutorPending) {
     list.innerHTML = `
       <div class="tutor-empty">
-        <div class="tutor-empty-title">${TUTOR_UI.emptyTitle || ""}</div>
+        <div class="tutor-empty-title">${ambient?.onDemand ? "Want to talk this card through?" : TUTOR_UI.emptyTitle || ""}</div>
         <div class="tutor-empty-sub">
-          ${TUTOR_UI.emptySub || ""}
+          ${ambient?.onDemand ? "Click Precept this card, or keep reviewing. Nothing has been sent." : TUTOR_UI.emptySub || ""}
         </div>
       </div>
     `;
@@ -2901,6 +2962,25 @@ async function submitTutor() {
   return requestTutor(text);
 }
 
+function canPrecept() {
+  return !!(ambient?.onDemand && ambient.revealed && ambient.current && !state.tutorPending
+    && !state.tutorMessages.some(m => m.role === "assistant" && !m.error));
+}
+
+function preceptCard() {
+  if (!canPrecept()) return;
+  const {text, cardId} = ambient.current;
+  state.tutorMessages = []; // Start over after a failed attempt.
+  $("#tutor-composer").hidden = false;
+  return requestTutor(text, cardId);
+}
+
+function askPreceptor(text) {
+  // Leave any draft in the composer alone.
+  if (!ambient?.preceptor || !ambient.revealed || state.tutorPending) return;
+  return requestTutor(text);
+}
+
 function showTutorTurn(turn) {
   ++state.lastReq;
   state.tutorAbort = turn.controller;
@@ -2961,7 +3041,8 @@ async function requestTutor(text, ambientCardId, queued = null) {
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({ messages, deck: state.deck, model: state.model, effort: state.effort, stream: true,
-        ambient_card_id: ambientCardId, ambient: ambient && !ambientCardId ? true : undefined }),
+        ambient_card_id: ambientCardId, ambient: ambient && !ambientCardId ? true : undefined,
+        ambient_style: ambient?.preceptor ? "preceptor" : undefined }),
     });
     data = res.headers?.get("content-type")?.includes("text/event-stream")
       ? await readTutorStream(res, renderProgress) : await res.json();

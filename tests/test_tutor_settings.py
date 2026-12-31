@@ -111,6 +111,38 @@ class TutorSettingsTests(unittest.TestCase):
         self.assertIn(llm.TUTOR_FIRST_TURN_FORMAT, regular)
         self.assertNotIn(llm.AMBIENT_FIRST_TURN_FORMAT, regular)
 
+    def test_preceptor_opens_with_a_question_and_keeps_its_role_on_followups(self):
+        tutor_settings.save_prompts({"system_prompt": "Custom ambient", "first_turn_format": "Custom"}, ambient=True)
+        message = SimpleNamespace(content="Why does this lower cortisol?", tool_calls=[])
+        create = Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=message)]))
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        card = [{"role": "user", "content": "Which drug? Etomidate"}]
+        followup = card + [{"role": "assistant", "content": message.content},
+                           {"role": "user", "content": "Give me a hint."}]
+        with patch.object(llm, "get_client", return_value=client), patch.object(llm.search, "fast_search", return_value=[]):
+            answer, _, debug = llm.tutor_chat(card, review_note={"guid": "review"}, preceptor=True)
+            llm.tutor_chat(followup, ambient=True, preceptor=True)
+        first, later = [call.kwargs["messages"][0]["content"] for call in create.call_args_list
+                        if isinstance(call.kwargs.get("tool_choice"), dict)]
+        self.assertEqual(answer, message.content)  # The question comes last, with no yield line.
+        self.assertEqual(debug["agent_trace"][0]["tool"], "review_card")
+        self.assertIn(llm.PRECEPTOR_SYSTEM, first)
+        self.assertIn(llm.PRECEPTOR_FIRST_TURN_FORMAT, first)
+        self.assertIn("source [1]", first)
+        self.assertNotIn("Cite its tested fact in the opening sentence", first)
+        self.assertNotIn("Custom", first)
+        self.assertEqual(later, llm.PRECEPTOR_SYSTEM)
+
+    def test_preceptor_style_is_limited_to_ambient_requests(self):
+        messages = [{"role": "user", "content": "Card"}]
+        with patch.object(llm, "tutor_chat", return_value=("Why?", [], {})) as chat, \
+                patch.object(app_module.ambient, "review_note", return_value={"guid": "one"}):
+            for extra, expected in (({"ambient_card_id": "1"}, True), ({"ambient": True}, True), ({}, None)):
+                self.client.post("/api/tutor", json={"messages": messages, "ambient_style": "preceptor", **extra})
+                self.assertEqual(chat.call_args.kwargs.get("preceptor"), expected)
+            self.client.post("/api/tutor", json={"messages": messages, "ambient": True})
+            self.assertNotIn("preceptor", chat.call_args.kwargs)
+
     def test_drug_profiles_keep_the_review_source_and_deduplicate_search_hits(self):
         card = {"guid": "card", "front": "Which anesthetic?", "back": "Etomidate"}
         use = {"guid": "use", "front": "Etomidate indication", "back": "Use"}
